@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Мои поездки — TripWise</title>
+    <script src="/theme.js?v=20261121-trips3"></script>
+    <link rel="stylesheet" href="/styles.css?v=20261121-trips3">
+    <script src="/destination-visuals.js?v=20261121-trips3" defer></script>
+    <script src="/trips.js?v=20261121-trips3" defer></script>
+  </head>
+  <body class="trips-page">
+    <header class="header">
+      <a class="brand" href="/" aria-label="TripWise — главная"><span class="brand-icon" aria-hidden="true">↗</span>TripWise<span class="brand-dot">.</span></a>
+      <div class="header-actions"><button class="theme-toggle" data-theme-toggle type="button" aria-label="Включить тёмную тему" aria-pressed="false"><span aria-hidden="true">☾</span><span class="theme-label">Тёмная</span></button><button id="logout-button" class="outline-button" type="button">Выйти ↗</button></div>
+    </header>
+    <main class="trips-main">
+      <section class="page-hero trips-hero"><div class="hero-content"><p class="eyebrow">МЕСТО ДЛЯ НОВЫХ ВОСПОМИНАНИЙ</p><h1 class="trips-heading">Ваши планы.<br><em>Большие впечатления.</em></h1><p>Пусть следующее путешествие будет вашим.</p></div><span class="hero-location">ГОРОДА МЕНЯЮТСЯ. ИСТОРИИ ОСТАЮТСЯ.</span></section>
+      <div class="section-heading"><div><p class="eyebrow">ЛИЧНАЯ КОЛЛЕКЦИЯ</p><h2>Мои поездки</h2></div><div class="collection-actions"><p id="account-email" class="account-email">Проверяем аккаунт…</p><a class="submit-button new-trip-button" href="/trip/new?new=1">Создать новую поездку</a></div></div>
+      <div id="saved-trips" class="saved-trips-grid" aria-label="Сохранённые поездки"></div>
+      <section id="empty-trips" class="empty-trips" aria-labelledby="empty-title">
+        <span class="empty-icon" aria-hidden="true">✧</span>
+        <h2 id="empty-title">Каждая история начинается с идеи</h2>
+        <p>Выберите город и расскажите о своих интересах.<br>Нажмите «Сохранить анкету», когда будете готовы.</p>
+        <a class="submit-button create-trip-button" href="/trip/new?new=1"><span>Создать поездку</span><span aria-hidden="true">↗</span></a>
+      </section>
+      <p id="trips-message" class="form-message" role="status" hidden></p>
+    </main>
+    <footer class="footer"><span>TripWise · Учебный проект МАИ</span><a href="/assets/README.md">Авторы изображений и лицензии</a></footer>
+  </body>
+</html>
