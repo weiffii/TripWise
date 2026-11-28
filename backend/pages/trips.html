@@ -11,7 +11,7 @@
     <script src="/profile.js?v=20261124-profile4" defer></script>
     <script src="/travel-atlas.js?v=20261124-atlas5" defer></script>
     <script src="/trips.js?v=20261124-profile4" defer></script>
-  </head>
+  <link rel="stylesheet" href="/discover.css"><script src="/discover.js" defer></script></head>
   <body class="trips-page">
     <header class="header">
       <a class="brand" href="/" aria-label="TripWise — главная"><span class="brand-icon" aria-hidden="true">↗</span>TripWise<span class="brand-dot">.</span></a>
@@ -25,7 +25,7 @@
         <div><p class="eyebrow">МОЙ ПРОФИЛЬ</p><h1><button id="profile-edit-name" type="button" aria-haspopup="dialog" aria-controls="profile-name-dialog" disabled><span id="profile-name">Ваше пространство</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/></svg></button></h1><p id="account-email" class="account-email"></p><dl class="profile-stat"><div><dt>Travellings</dt><dd id="profile-trip-count">—</dd></div></dl></div>
         <a class="submit-button new-trip-button" href="/trip/new?new=1">Создать поездку ↗</a>
       </section>
-      <div class="profile-shortcuts" aria-label="Разделы профиля">
+      <div class="profile-shortcuts" aria-label="Разделы профиля"><a class="profile-shortcut profile-shortcut-atlas" href="/discover.html?favorites"><span aria-hidden="true">♡</span><strong>Избранное</strong><small>Маршруты и места</small></a>
         <a class="profile-shortcut profile-shortcut-trips" href="/trips"><span aria-hidden="true">✈</span><strong>Мои поездки</strong><small>Сохранённые маршруты</small><b aria-hidden="true">↗</b></a>
         <a class="profile-shortcut profile-shortcut-atlas" href="/trips?view=atlas"><span aria-hidden="true">◎</span><strong>Карта моих путешествий</strong><small>Страны и города на карте</small><b aria-hidden="true">↗</b></a>
       </div>
