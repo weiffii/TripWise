@@ -366,7 +366,8 @@ async function main(){
  await page.waitForURL('**/trips?view=profile');
  await page.locator('#profile-edit-name:not([disabled])').waitFor();
  await page.waitForFunction(()=>document.querySelector('#profile-trip-count').textContent==='2');
- assert.equal(await page.locator('.profile-shortcuts a').count(),2);
+ assert.equal(await page.locator('.profile-shortcuts a').count(),3);
+ assert.equal(await page.getByRole('link',{name:/Избранное/}).isVisible(),true);
  assert.equal(await page.locator('#profile-trips').isVisible(),false);
  const profileOwner=(await json(await context.request.get(base+'/api/auth/me'))).owner_context;
  assert.equal(typeof profileOwner,'string');
