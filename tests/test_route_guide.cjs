@@ -140,15 +140,17 @@ test('selected guide lazily renders facts, image attribution and safe sources', 
     sources:[{title:'Справочник',url:'https://example.org',license:'CC0',license_url:'javascript:alert(1)'}, {title:'Bad url',url:'javascript:alert(1)'}],
   }));
   await settle();
-  assert.match(get('guide-history').textContent, /История a\./);
+  assert.match(get('guide-history').textContent, /Подробный рассказ a\./);
   assert.equal(get('guide-image-credit').textContent, 'Источник фото · Автор · CC BY');
   assert.equal(get('guide-detail-art').src,'https://upload.wikimedia.org/photo.jpg');
   assert.equal(get('guide-source-list').children.length, 1);
   assert.deepEqual(get('guide-source-list').children[0].children.map(node => node.href).filter(Boolean), ['https://example.org/']);
   const fact = get('guide-fact-list').children[0];
   assert.equal(fact.children[1].textContent,'Проверенный факт.');
-  fact.children.at(-1).click();
-  assert.equal(spoken[0].text, 'Факт. Проверенный факт. Подробности.');
+  assert.equal(fact.children.length, 3);
+  assert.equal(fact.children.at(-1).textContent, 'Подробности.');
+  get('guide-play').click();
+  assert.equal(spoken[0].text, 'Подробный рассказ a.');
   assert.equal(spoken[0].lang, 'ru-RU');
   get('guide-show-map').click();
   assert.equal(show[0].mapIndex, 0);
@@ -188,7 +190,7 @@ test('unavailable details do not speak a fabricated placeholder and can be retri
   get('guide-retry-detail').click();
   requests[4].resolve(story('b'));
   await settle();
-  assert.equal(get('guide-history').textContent,'История b.');
+  assert.equal(get('guide-history').textContent,'Подробный рассказ b.');
   assert.equal(get('guide-player').hidden, false);
 });
 
@@ -224,7 +226,7 @@ test('prefetch checks only the selected day, shares a click, and cancels a hidde
   assert.equal(requests.length, 2);
   requests[1].resolve(story('a'));
   await settle();
-  assert.equal(get('guide-history').textContent, 'История a.');
+  assert.equal(get('guide-history').textContent, 'Подробный рассказ a.');
   get('guide-back-list').click();
   get('guide-days').children[1].click();
   runTimers();
@@ -256,7 +258,7 @@ test('prefetch loads at most two nearby stories and leaves a failed request retr
   assert.equal(requests.length, 4);
   requests[3].resolve(story('a'));
   await settle();
-  assert.equal(get('guide-history').textContent, 'История a.');
+  assert.equal(get('guide-history').textContent, 'Подробный рассказ a.');
 });
 
 test('a running background request does not start another on the previous day', async () => {
@@ -293,7 +295,7 @@ test('catalog guide opens immediately and a detailed story does not replace acti
   await settle();
   cards(get('guide-places'))[0].click();
   assert.equal(requests[1].url, '/api/guide/poi/a?city=moscow&quick=true');
-  const catalog = story('a', {coverage:'catalog',research_status:'pending',short_text:'Краткий гид.\n\nВторая фраза каталога.'});
+  const catalog = story('a', {coverage:'catalog',research_status:'pending',full_text:'Краткий гид.\n\nВторая фраза каталога.'});
   requests[1].resolve(catalog);
   await settle();
   assert.equal(get('guide-catalog-label').hidden, false);
@@ -303,7 +305,7 @@ test('catalog guide opens immediately and a detailed story does not replace acti
   get('guide-research').click();
   assert.match(get('guide-detail-status').textContent, /Ищем/);
   assert.equal(requests[2].url, '/api/guide/poi/a?city=moscow');
-  requests[2].resolve(story('a', {short_text:'Подробная история.',language:'en'}));
+  requests[2].resolve(story('a', {full_text:'Подробная история.',language:'en'}));
   await settle();
   assert.equal(get('guide-catalog-label').hidden, true);
   assert.equal(get('guide-research').hidden, true);
@@ -328,7 +330,7 @@ test('speech prefers an enhanced voice in the story language and preserves phras
   requests[0].resolve(statuses([['a','available']]));
   await settle();
   cards(get('guide-places'))[0].click();
-  requests[1].resolve(story('a', {short_text:text}));
+  requests[1].resolve(story('a', {full_text:text}));
   await settle();
   get('guide-speed').value = '1.25';
   get('guide-play').click();
@@ -373,7 +375,7 @@ test('background checks use research status and a late catalog reply cannot over
   assert.equal(requests[1].url, '/api/guide/poi/a?city=moscow');
   cards(get('guide-places'))[0].click();
   assert.equal(requests[2].url, '/api/guide/poi/a?city=moscow&quick=true');
-  requests[1].resolve(story('a', {short_text:'Материал из источника.'}));
+  requests[1].resolve(story('a', {full_text:'Материал из источника.'}));
   await settle();
   requests[2].resolve(story('a', {coverage:'catalog',research_status:'pending'}));
   await settle();

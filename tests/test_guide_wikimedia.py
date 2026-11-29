@@ -100,6 +100,8 @@ class StoryTests(unittest.TestCase):
                 return {'search': [{'id': qid} for qid in items]}
             if endpoint == wiki.WIKIPEDIA_URL:
                 return page if page is not None else article()
+            if endpoint == wiki.COMMONS_URL and params.get('list') == 'search':
+                return {'query': {'search': []}}
             if endpoint == wiki.COMMONS_URL and picture is not None:
                 return picture
             self.fail(f'Unexpected request: {endpoint} {params}')
@@ -108,7 +110,7 @@ class StoryTests(unittest.TestCase):
     def test_builds_licensed_lead_full_story_and_structured_facts(self):
         with self.provider({'Q123': entity(image='Image.jpg')}, picture=image_response()) as request:
             story = wiki.build_story(poi(wikidata_id='Q123'))
-        self.assertEqual(len(request.call_args_list), 3)
+        self.assertEqual(len(request.call_args_list), 4)
         self.assertEqual(request.call_args_list[0].args[1]['action'], 'wbgetentities')
         self.assertEqual(story['match'], {
             'wikidata_id': 'Q123', 'confidence': 'high', 'method': 'catalog_wikidata',
@@ -176,9 +178,9 @@ class StoryTests(unittest.TestCase):
         self.assertIn('основания этого места считается 1905 год', story['short_text'])
         self.assertIn('Анна Иванова', story['full_text'])
         self.assertEqual([fact['title'] for fact in story['facts']], ['Год основания', 'Архитектор'])
-        self.assertEqual([call.args[0] for call in request.call_args_list], [wiki.WIKIDATA_URL] * 2)
-        self.assertEqual(request.call_args_list[-1].args[1]['props'], 'labels')
-        self.assertEqual(request.call_args_list[-1].args[1]['languages'], 'ru')
+        self.assertEqual([call.args[0] for call in request.call_args_list], [wiki.WIKIDATA_URL] * 2 + [wiki.COMMONS_URL])
+        self.assertEqual(request.call_args_list[1].args[1]['props'], 'labels')
+        self.assertEqual(request.call_args_list[1].args[1]['languages'], 'ru')
 
     def test_empty_matching_article_falls_back_but_conflicting_article_is_rejected(self):
         item = entity()
@@ -261,7 +263,20 @@ class StoryTests(unittest.TestCase):
                 self.assertIsNone(wiki.build_story(poi())['image'])
         with self.provider({'Q123': entity(image='Clip.mp4')}) as request:
             self.assertIsNone(wiki.build_story(poi())['image'])
-        self.assertNotIn(wiki.COMMONS_URL, [call.args[0] for call in request.call_args_list])
+        self.assertFalse(any(call.args[1].get('prop') == 'imageinfo' for call in request.call_args_list))
+
+    def test_gallery_uses_exact_depicts_and_deduplicates(self):
+        def search(endpoint, params):
+            self.assertEqual(params['srsearch'], 'haswbstatement:P180=Q123')
+            return {'query': {'search': [
+                {'ns': 6, 'title': 'File:Image.jpg'}, {'ns': 6, 'title': 'File:Second.jpg'},
+                {'ns': 0, 'title': 'File:Ignored.jpg'}]}}
+        with patch.object(wiki, '_request', side_effect=search), patch.object(
+            wiki, '_image', side_effect=lambda _, filename: {'source_url': filename}
+        ) as image:
+            self.assertEqual(wiki._gallery(entity(image='Image.jpg')),
+                             [{'source_url': 'Image.jpg'}, {'source_url': 'Second.jpg'}])
+            self.assertEqual(image.call_count, 2)
 
     def test_wikimedia_outage_is_not_a_missing_story(self):
         with patch.object(wiki, '_request', side_effect=wiki.WikimediaUnavailable):
@@ -269,7 +284,7 @@ class StoryTests(unittest.TestCase):
                 wiki.build_story(poi())
 
     def test_commons_outage_keeps_the_verified_text(self):
-        responses = [{'entities': {'Q123': entity(image='Image.jpg')}}, article(), wiki.WikimediaUnavailable()]
+        responses = [{'entities': {'Q123': entity(image='Image.jpg')}}, article(), wiki.WikimediaUnavailable(), wiki.WikimediaUnavailable()]
         with patch.object(wiki, '_request', side_effect=responses):
             story = wiki.build_story(poi(wikidata_id='Q123'))
         self.assertIn('Музей часов', story['short_text'])

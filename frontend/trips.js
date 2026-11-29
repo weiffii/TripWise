@@ -30,7 +30,7 @@ function renderTrips(drafts,routes){
  savedTrips.replaceChildren();document.querySelector('#empty-trips').hidden=drafts.length+routes.length>0;
  for(const trip of routes){
    const city=cityName(trip.city);const card=cardBase(city,'СОХРАНЁННАЯ ПОЕЗДКА','Маршрут создан');card.dataset.routeId=trip.route_id;
-   card.append(textElement('p','trip-dates',`${trip.start_date||''} · версия ${trip.version}`));
+   card.append(textElement('p','trip-dates',[...new Set([trip.start_date, trip.end_date].filter(Boolean))].map(date => new Intl.DateTimeFormat('ru-RU', {dateStyle:'medium', timeZone:'UTC'}).format(new Date(date + 'T12:00:00Z'))).join(' — ') || 'Даты не указаны'));
    const actions=document.createElement('div');actions.className='trip-card-actions';
    const open=textElement('a','outline-button','Открыть маршрут');open.href='/trip/result?route='+encodeURIComponent(trip.route_id);
    const edit=textElement('button','outline-button','Редактировать');edit.type='button';

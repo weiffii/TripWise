@@ -31,7 +31,7 @@
   const prefetchedByDay = new Map();
   const localArtwork = new Set(['museums', 'nature', 'viewpoints', 'history', 'entertainment', 'shopping', 'unusual']);
   let days = [], city = '', showOnMap, dayIndex = 0, detailKey = '', audioKey = '', lastCard;
-  let length = 'short', state = 'idle', segmentIndex = 0, segments = [], utterance, generation = 0;
+  let state = 'idle', segmentIndex = 0, segments = [], utterance, generation = 0;
   let availabilityRequest, availabilityError, prefetchTimer, backgroundRequest;
   let detailVersion = 0, audioFact = null, audioStory = null;
 
@@ -65,7 +65,7 @@
   const audioStop = () => stopByKey(audioKey);
   const detailStop = () => stopByKey(detailKey);
   const contentKey = (destination, id) => destination + '/' + id;
-  const storyFor = stop => stop && (stop.story || stories.get(stop.contentKey));
+  const storyFor = stop => stop && (stories.get(stop.contentKey) || stop.story);
   const statusFor = stop => storyFor(stop)?.status || statuses.get(stop.contentKey)?.status || 'unknown';
   const researchKey = stop => stop.contentKey + '/research';
   const availableStops = () => all().filter(stop => statusFor(stop) === 'available');
@@ -190,8 +190,55 @@
       });
     }, 400);
   }
+  let personalGuide = false;
+  let remoteAudio, remoteUrl;
+  const enhancedStories = new Map();
+  async function enhance(stop, original) {
+    if (!personalGuide || original?.status !== 'available') return original;
+    if (enhancedStories.has(stop.contentKey)) return enhancedStories.get(stop.contentKey);
+    try {
+      const result = await requestJson('/api/mai-guide/' + encodeURIComponent(stop.city) + '/' + encodeURIComponent(stop.id) + '/story', {method:'POST'});
+      if (!result.short_text?.trim() || !result.full_text?.trim()) return original;
+      const story = {...original, short_text:result.short_text, full_text:result.full_text, facts:result.facts, sources:result.sources, images:result.images || original.images, image:result.image || original.image};
+      enhancedStories.set(stop.contentKey, story);
+      stories.set(stop.contentKey, story);
+      return story;
+    } catch { return original; }
+  }
+  async function trySilero(text, token) {
+    try {
+      const response = await fetch('/api/mai-guide/speech', {method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+      if (!response.ok) return false;
+      const blob = await response.blob();
+      if (token !== generation) return true;
+      remoteUrl = URL.createObjectURL(blob);
+      const audio = remoteAudio = new Audio(remoteUrl);
+      audio.playbackRate = Number(speed.value) || 1;
+      audio.onended = () => {
+        if (token !== generation) return;
+        stopSpeech();
+        notification.textContent = 'Рассказ завершён.';
+        updatePlayer();
+      };
+      await audio.play();
+      if (token !== generation) return true;
+      state = 'playing';
+      notification.textContent = '';
+      updatePlayer();
+      return true;
+    } catch {
+      if (token === generation && remoteAudio) {
+        remoteAudio.pause(); remoteAudio = undefined;
+        URL.revokeObjectURL(remoteUrl); remoteUrl = undefined;
+      }
+      return false;
+    }
+  }
   function stopSpeech(reset = true) {
     generation++;
+    if (remoteAudio) { remoteAudio.pause(); remoteAudio = undefined; }
+    if (remoteUrl) { URL.revokeObjectURL(remoteUrl); remoteUrl = undefined; }
     if (utterance) synth.cancel();
     utterance = undefined;
     state = 'idle';
@@ -216,14 +263,12 @@
     if (!stop) return;
     el('guide-now').textContent = audioFact ? stop.name + ' · ' + audioFact.title : stop.name;
     toggle.textContent = {playing:'Пауза', paused:'Продолжить', loading:'Загрузка…'}[state] || 'Слушать';
-    toggle.disabled = !supported || state === 'loading' || storyFor(stop)?.status !== 'available';
+    toggle.disabled = !(supported || personalGuide) || state === 'loading' || storyFor(stop)?.status !== 'available';
     const stops = availableStops();
     const position = stops.findIndex(item => item.key === stop.key);
     previous.disabled = position <= 0;
     next.disabled = position < 0 || position >= stops.length - 1;
-    for (const button of document.querySelectorAll('[data-guide-length]')) {
-      button.setAttribute('aria-pressed', String(!audioFact && (!active || audioKey === detailKey) && button.dataset.guideLength === length));
-    }
+
   }
 
   function pickVoice(language) {
@@ -269,16 +314,26 @@
     return chunks;
   }
 
-  function speak() {
+  async function speak() {
     const stop = audioStop();
-    if (!stop || !supported) return;
+    if (!stop || !(supported || personalGuide)) return;
     const story = audioStory || storyFor(stop);
     if (!story || story.status !== 'available') return;
     audioStory = story;
     const language = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(story.language || '') ? story.language : 'ru';
     const locale = language.toLowerCase() === 'ru' ? 'ru-RU' : language;
+    if (personalGuide && !segments.length && !audioFact) {
+      const text = (story.full_text || story.short_text);
+      const pending = ++generation;
+      state = 'loading';
+      updatePlayer();
+      const played = text && await trySilero(text, pending);
+      if (pending !== generation || played) return;
+      state = 'idle';
+    }
+    if (!supported) { notification.textContent = 'Озвучка недоступна. Рассказ можно прочитать.'; updatePlayer(); return; }
     if (!segments.length) {
-      const text = audioFact ? audioFact.text : length === 'long' ? story.full_text || story.short_text : story.short_text || story.full_text;
+      const text = audioFact ? audioFact.text : (story.full_text || story.short_text);
       if (typeof text !== 'string' || !text.trim()) return;
       segments = speechChunks(text, locale);
     }
@@ -311,14 +366,20 @@
   }
 
   toggle.addEventListener('click', () => {
-    if (!supported || state === 'loading') return;
+    if (!(supported || personalGuide) || state === 'loading') return;
+    if (remoteAudio) {
+      if (state === 'playing') { remoteAudio.pause(); state = 'paused'; }
+      else { void remoteAudio.play().catch(() => {}); state = 'playing'; }
+      updatePlayer(); return;
+    }
     if (state === 'playing') { synth.pause(); state = 'paused'; updatePlayer(); }
     else if (state === 'paused') { synth.resume(); state = 'playing'; updatePlayer(); }
-    else if (!audioKey && detailStop()) chooseAudio(detailStop(), length);
+    else if (!audioKey && detailStop()) chooseAudio(detailStop());
     else speak();
   });
   speed.addEventListener('change', () => {
     if (state === 'loading') return;
+    if (remoteAudio) { remoteAudio.playbackRate = Number(speed.value) || 1; return; }
     const wasPlaying = state === 'playing';
     const wasPaused = state === 'paused';
     stopSpeech(false);
@@ -326,14 +387,13 @@
     else if (wasPaused) notification.textContent = 'Скорость изменена. Нажмите «Слушать», чтобы продолжить.';
     updatePlayer();
   });
-  function chooseAudio(stop, format, fact = null) {
-    const same = stop.key === audioKey && format === length && fact?.text === audioFact?.text;
+  function chooseAudio(stop) {
+    const same = stop.key === audioKey;
     if (same && state === 'playing') { toggle.click(); return; }
     if (same && state === 'paused') { toggle.click(); return; }
     stopSpeech();
     audioKey = stop.key;
-    audioFact = fact;
-    length = format;
+    audioFact = null;
     notification.textContent = supported ? '' : 'Этот браузер не поддерживает озвучивание. Можно прочитать рассказ ниже.';
     updatePlayer();
     speak();
@@ -384,7 +444,7 @@
     card.className = 'guide-card';
     card.dataset.guideKey = stop.key;
     const art = new Image();
-    art.src = artwork(stop);
+    art.src = externalUrl(statuses.get(stop.contentKey)?.image?.url || storyFor(stop)?.image?.url) || artwork(stop);
     art.alt = '';
     art.loading = 'lazy';
     const copy = document.createElement('span');
@@ -445,8 +505,9 @@
     root.replaceChildren();
     for (const fact of facts || []) {
       if (!fact.title || !fact.text) continue;
-      const section = document.createElement('details');
-      const title = document.createElement('summary');
+      const section = document.createElement('article');
+      section.className = 'guide-fact';
+      const title = document.createElement('h4');
       title.textContent = fact.title;
       section.append(title);
       for (const text of [fact.text, fact.detail]) {
@@ -454,19 +515,6 @@
         const paragraph = document.createElement('p');
         paragraph.textContent = text;
         section.append(paragraph);
-      }
-      if (supported) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'outline-button';
-        button.textContent = 'Озвучить факт';
-        button.setAttribute('aria-label', 'Озвучить факт: ' + fact.title);
-        button.onclick = () => chooseAudio(stop, 'short', {title:fact.title,
-          text:[fact.title, fact.text, fact.detail].filter(Boolean).map(part => {
-            const text = part.trim();
-            return /[.!?…][»”"]?$/.test(text) ? text : text + '.';
-          }).join(' ')});
-        section.append(button);
       }
       root.append(section);
     }
@@ -488,22 +536,34 @@
     }
     el('guide-sources').hidden = !list.children.length;
   }
-  function showStory(stop, story, preserveReading = false) {
+  const photoRequests = new Map();
+  const placePhotos = new Map();
+  function showPhotos(stop, story) {
+    const gallery = el('guide-gallery');
+    const photos = [...(placePhotos.get(stop.contentKey) || []), ...(story?.images || []),
+      story?.image, statuses.get(stop.contentKey)?.image].filter(Boolean);
+    renderImage(stop, photos[0] || null);
+    if (gallery && window.tripWiseGallery) window.tripWiseGallery(gallery, photos,
+      image => renderImage(stop, image));
+  }
+  function fetchPhotos(stop) {
+    if (!window.tripWiseGallery || !personalGuide || photoRequests.has(stop.contentKey)) return;
+    if ((storyFor(stop)?.images?.length || 0) >= 2 || placePhotos.has(stop.contentKey)) return;
+    const url = '/api/guide/poi/' + encodeURIComponent(stop.id) + '/photos?city=' + encodeURIComponent(stop.city);
+    photoRequests.set(stop.contentKey, requestJson(url).then(({images}) => {
+      if (images?.length) placePhotos.set(stop.contentKey, images);
+      if (detailKey === stop.key) showPhotos(stop, storyFor(stop));
+    }).catch(() => {}).finally(() => photoRequests.delete(stop.contentKey)));
+  }
+  function showStory(stop, story) {
     const available = story?.status === 'available' && Boolean(story.short_text || story.full_text);
     const catalog = available && story.coverage === 'catalog';
     const detailStatus = el('guide-detail-status');
-    const short = available ? story.short_text || story.full_text : '';
-    const full = available && story.full_text !== short ? story.full_text : '';
-    const additional = full?.startsWith(short) ? full.slice(short.length).trim() : full;
-    const more = el('guide-full-story');
-    renderImage(stop, available ? story.image : null);
+    showPhotos(stop, story);
     el('guide-reading').hidden = !available;
-    el('guide-listen').hidden = !available || !supported;
-    el('guide-voice-hint').hidden = !available || supported;
-    el('guide-history').textContent = short;
-    el('guide-note').textContent = additional || '';
-    more.hidden = !additional;
-    if (!preserveReading) more.open = false;
+    el('guide-listen').hidden = !available || !(supported || personalGuide);
+    el('guide-voice-hint').hidden = !available || supported || personalGuide;
+    el('guide-history').textContent = available ? story.full_text || story.short_text : '';
     renderFacts(stop, available ? story.facts : []);
     renderSources(available ? story.sources : []);
     const messages = {
@@ -531,10 +591,6 @@
     detail.setAttribute('aria-busy', String(!story));
     retryDetail.hidden = story?.status !== 'temporarily_unavailable';
     retryDetail.onclick = () => renderDetail(stop, true);
-    for (const button of document.querySelectorAll('[data-guide-length]')) {
-      button.disabled = !supported || !available || button.dataset.guideLength === 'long' && !full;
-      button.onclick = () => chooseAudio(stop, button.dataset.guideLength);
-    }
     updatePlayer();
   }
 
@@ -554,10 +610,31 @@
     const status = statusFor(stop);
     const saved = storyFor(stop) || (['unavailable', 'excluded'].includes(status) ? {status} : null);
     showStory(stop, saved);
+    fetchPhotos(stop);
     if (focus) el('guide-detail-title').focus();
-    if (saved) return;
-    const story = await openStory(stop);
-    if (version === detailVersion) showStory(stop, story);
+    if (saved && !personalGuide) return;
+    let original = saved;
+    if (personalGuide && stop.story) {
+      try {
+        const fresh = await requestJson('/api/guide/poi/' + encodeURIComponent(stop.id) +
+          '?city=' + encodeURIComponent(stop.city) + '&quick=true');
+        if (fresh.status === 'available' && fresh.poi_id === stop.id && fresh.city === stop.city &&
+            fresh.match?.confidence === 'editorial') {
+          original = fresh;
+          stories.set(stop.contentKey, fresh);
+        }
+      } catch { /* Сохраняем доступный рассказ, если сервер не ответил. */ }
+    }
+    original ||= await openStory(stop);
+    if (version !== detailVersion) return;
+    showStory(stop, original);
+    if (personalGuide && original?.status === 'available' && !enhancedStories.has(stop.contentKey))
+      el('guide-detail-status').textContent = 'Готовим расширенный рассказ по источникам…';
+    const story = await enhance(stop, original);
+    if (version !== detailVersion) return;
+    if (story !== original) showStory(stop, story, true);
+    else if (personalGuide && original?.status === 'available' && !enhancedStories.has(stop.contentKey))
+      el('guide-detail-status').textContent = 'Пока показываем справку: расширенный рассказ не удалось подготовить.';
   }
   async function move(delta) {
     const stops = availableStops();
@@ -616,12 +693,13 @@
         listStatus.textContent = '';
       }
       city = model.city;
+      personalGuide = Boolean(model.personalGuide);
       showOnMap = model.showOnMap;
       const priorDate = days[dayIndex]?.date;
       days = model.days.map((day, index) => ({...day, stops: day.stops.map((stop, order) => ({
         ...stop, key: [city,day.date,stop.id,stop.occurrence].join('/'), day:index, order, city,
         contentKey:contentKey(city, stop.id),
-        dateLabel:day.label, story:window.tripWiseGuideStory(city, stop),
+        dateLabel:day.label, story:stop.brief?.status === 'available' ? stop.brief : stop.brief?.status === 'pending' ? null : window.tripWiseGuideStory(city, stop),
       }))}));
       dayIndex = Math.max(0, days.findIndex(day => day.date === priorDate));
       if (audioKey && !audioStop()) {

@@ -5,15 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ваш маршрут — TripWise</title>
   <script src="/theme.js?v=20261122-unified2"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261125-guide">
+  <link rel="stylesheet" href="/styles.css?v=20261129-guide17">
   <script src="/destination-visuals.js?v=20261122-editor1" defer></script>
   <script src="/route-map.js?v=20261123-stop-details" defer></script>
   <script src="/guide-stories.js?v=2" defer></script>
-  <script src="/route-guide.js?v=7" defer></script>
+  <script src="/place-gallery.js?v=2" defer></script>
+  <link rel="stylesheet" href="/discover.css?v=gallery2">
+  <script src="/route-guide.js?v=17" defer></script>
   <script src="/travelbook.js?v=2" defer></script>
   <link rel="stylesheet" href="/trip-navigation.css?v=1">
   <script src="/trip-navigation.js?v=1" defer></script>
-  <script src="/trip-result.js?v=20261125-guide" defer></script>
+  <script src="/trip-result.js?v=20261129-guide17" defer></script>
 <link rel="stylesheet" href="/discover.css"><script src="/discover.js" defer></script></head>
 <body class="questionnaire-page">
   <header class="header"><a class="brand" href="/" aria-label="TripWise — главная">TripWise<span class="brand-dot">.</span></a>
@@ -109,11 +111,11 @@
         </div>
       </div>
     </dialog>
-    <section class="route-edit-footer" aria-label="Редактирование поездки">
+    <section id="route-edit-footer" class="route-edit-footer" aria-label="Редактирование поездки" hidden>
       <div><h2>Хотите изменить план?</h2><p>Попросите помощника скорректировать маршрут.</p></div>
       <button id="edit-trip-bottom" type="button" class="route-edit-button" data-route-editor aria-haspopup="dialog" disabled>Редактировать маршрут</button>
     </section>
-    <section class="route-edit-footer travelbook-download" aria-labelledby="travelbook-title">
+    <section id="route-pdf-footer" class="route-edit-footer travelbook-download" aria-labelledby="travelbook-title" hidden>
       <div><span class="section-number">ПЛАН ПОД РУКОЙ</span><h2 id="travelbook-title">Ваш TravelBook</h2><p>Обложка, расходы и расписание каждого дня в одном PDF.</p></div>
       <button id="download-travelbook" class="route-edit-button" type="button" disabled>Скачать TravelBook ↓</button>
       <p id="travelbook-status" role="status"></p>
@@ -136,6 +138,7 @@
           <img id="guide-detail-art" alt="" decoding="async" referrerpolicy="no-referrer">
           <div><p id="guide-detail-kicker" class="eyebrow"></p><h2 id="guide-detail-title" tabindex="-1"></h2></div>
         </div>
+        <div id="guide-gallery"></div>
         <p id="guide-image-credit" class="guide-credit" hidden></p>
         <p id="guide-detail-status" class="field-hint" role="status"></p>
         <p id="guide-catalog-label" class="field-hint" hidden>Краткий гид по данным каталога</p>
@@ -146,12 +149,10 @@
         </div>
         <section id="guide-listen" class="guide-listen" aria-labelledby="guide-listen-title" hidden>
           <div><h3 id="guide-listen-title">Послушать рассказ</h3><p class="field-hint">Озвучивание продолжится, если открыть карту.</p></div>
-          <div class="guide-controls guide-formats" role="group" aria-label="Длина рассказа"><button type="button" class="outline-button" data-guide-length="short" aria-pressed="false">Короткий</button><button type="button" class="outline-button" data-guide-length="long" aria-pressed="false">Подробный</button></div>
           <div id="guide-player-slot"></div>
         </section>
         <section id="guide-reading" class="guide-reading" hidden>
-          <h3 id="guide-history-title">Историческая справка</h3><p id="guide-history"></p>
-          <details id="guide-full-story" hidden><summary>Читать подробнее</summary><p id="guide-note"></p></details>
+          <h3 id="guide-history-title">Историческая справка</h3><p id="guide-history" style="white-space:pre-line"></p>
         </section>
         <section id="guide-facts" class="guide-reading" hidden>
           <h3>Интересные факты</h3><div id="guide-fact-list"></div>
@@ -191,6 +192,11 @@
         </div>
       </div>
     </dialog>
+    <section id="use-published-section" class="route-edit-footer" hidden>
+      <div><h2>Хотите повторить эту поездку?</h2><p>Сохраните свою копию и измените её под себя.</p></div>
+      <button id="use-published" type="button" class="route-edit-button">Сохранить в мои поездки</button>
+      <p id="use-published-status" role="status"></p>
+    </section>
   </main>
 </body>
 </html>

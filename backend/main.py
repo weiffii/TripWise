@@ -18,6 +18,7 @@ from backend.drafts import init_drafts, router as drafts_router
 from backend.guide import init_guide, router as guide_router
 from backend.shanghai import init_routes, router as shanghai_router
 
+from backend.mai_guide import init_mai_guide, queue_published_guides, router as mai_guide_router
 from backend.feed import init_feed, router as feed_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,9 @@ async def lifespan(app):
     init_drafts()
     init_routes()
     init_guide()
+    init_mai_guide()
     init_feed()
+    queue_published_guides()
     yield
 
 
@@ -42,6 +45,7 @@ app = FastAPI(
 
 app.include_router(router)
 app.include_router(feed_router)
+app.include_router(mai_guide_router)
 app.include_router(drafts_router)
 app.include_router(shanghai_router)
 app.include_router(catalog_router)
@@ -96,6 +100,8 @@ def questionnaire_page(request: Request):
 
 @app.get('/trip/result', include_in_schema=False)
 def result_page(request: Request):
+    if request.query_params.get('published'):
+        return FileResponse(PROJECT_ROOT / 'backend' / 'pages' / 'result.html', headers={'Cache-Control': 'no-store'})
     return protected_page(request, 'result.html')
 
 

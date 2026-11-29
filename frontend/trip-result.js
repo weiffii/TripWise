@@ -2,8 +2,9 @@ const element = id => document.getElementById(id);
 const resultParams = new URLSearchParams(location.search);
 const previewId = resultParams.get('preview');
 const routeId = resultParams.get('route');
-const isPreview = Boolean(previewId);
-const endpoint = isPreview ? '/api/route-previews/' + encodeURIComponent(previewId) : '/api/planned-trips/' + encodeURIComponent(routeId || '');
+const publishedId = resultParams.get('published');
+const isPreview = Boolean(previewId) && !publishedId;
+const endpoint = publishedId ? '/api/discover/route/' + encodeURIComponent(publishedId) : isPreview ? '/api/route-previews/' + encodeURIComponent(previewId) : '/api/planned-trips/' + encodeURIComponent(routeId || '');
 let ownerContext = null;
 const places = new Map();
 const refreshedLegs = new Map();
@@ -383,7 +384,7 @@ function renderScheduleRow(row, legIndex, stopIndex) {
       openMap(check);
       routeMap.selectLeg(legIndex);
       status.hidden = true;
-      if (!approximate || trip.city !== 'moscow' || !trip.poi_snapshot_id.startsWith('moscow-v7:') || !Number.isInteger(row.leg_index)) return;
+      if (publishedId || !approximate || trip.city !== 'moscow' || !trip.poi_snapshot_id.startsWith('moscow-v7:') || !Number.isInteger(row.leg_index)) return;
       status.hidden = false;
       status.textContent = 'Проверяем путь по улицам…';
       check.disabled = true;
@@ -407,7 +408,7 @@ function renderScheduleRow(row, legIndex, stopIndex) {
     check.dataset.geometryIndex = legIndex;
     controls.append(check);
     const destination = places.get(row.to_poi_id);
-    if (Number.isFinite(destination?.lat) && Number.isFinite(destination?.lon) && Number.isInteger(row.leg_index)) {
+    if (!publishedId && Number.isFinite(destination?.lat) && Number.isFinite(destination?.lon) && Number.isInteger(row.leg_index)) {
       const go = document.createElement('button');
       go.type = 'button';
       go.className = 'navigation-start';
@@ -516,6 +517,7 @@ const dayLabel = (date, index) => 'День ' + (index + 1) + ' · ' +
 
 function updateGuide() {
   window.TripWiseGuide.update({
+    personalGuide: !publishedId,
     city:trip.city,
     days:trip.plan.days.map((day,index) => {
       const occurrences = new Map();
@@ -528,7 +530,8 @@ function updateGuide() {
         if (!place || row.type !== 'visit' || /^(restaurant|cafe|café|bakery|fast_food|food_court|bar|pub|ice_cream|coffee_shop)$/i.test(place.kind || '')) continue;
         const occurrence = (occurrences.get(row.poi_id) || 0) + 1;
         occurrences.set(row.poi_id, occurrence);
-        stops.push({id:row.poi_id,name:place.name,occurrence,canMap,mapIndex});
+        stops.push({id:row.poi_id,name:place.name,occurrence,canMap,mapIndex,
+          brief:Object.hasOwn(trip.guide_briefs || {}, row.poi_id) ? trip.guide_briefs[row.poi_id] : undefined});
       }
       return {date:day.date,label:dayLabel(day.date,index),stops};
     }),
@@ -596,6 +599,8 @@ function renderTrip() {
   routeMap.beginPlan();
   refreshedLegs.clear();
   const moscow = trip.city === 'moscow';
+  document.querySelector('.route-result-hero').style.backgroundImage =
+    `linear-gradient(90deg, #1b1425df, #20172b45), url("/assets/feed/${moscow ? 'moscow' : 'shanghai'}.jpg")`;
   element('route-title').textContent = moscow ? 'Москва' : 'Шанхай';
   const budget = trip.plan.budget_summary;
   const total = moscow ? budget?.known_total : trip.plan.summary?.total_cost_cny;
@@ -717,13 +722,23 @@ async function sendChatMessage(text) {
 }
 
 async function load() {
-  if(!previewId&&!routeId)throw Error('Выберите поездку в разделе «Мои поездки» или создайте новый маршрут.');
+  if(!previewId&&!routeId&&!publishedId)throw Error('Выберите поездку в разделе «Мои поездки» или создайте новый маршрут.');
   trip = await request(endpoint);
-  if(typeof trip.owner_context!=='string'||!trip.owner_context)throw Error('Не удалось проверить аккаунт. Обновите страницу.');
+  if(!publishedId && (typeof trip.owner_context!=='string'||!trip.owner_context))throw Error('Не удалось проверить аккаунт. Обновите страницу.');
   ownerContext=trip.owner_context;
   window.setDestinationVisual(trip.city==='moscow'?'Москва':'Шанхай');
-  await hydrateTripPlaces(trip.plan);
+  if (publishedId) {
+    for (const place of trip.places || []) places.set(place.id, place);
+  } else await hydrateTripPlaces(trip.plan);
   renderTrip();
+  if (publishedId) {
+    editButtons.forEach(button => { button.hidden = true; });
+    element('route-state').textContent = 'Опубликованный маршрут · просмотр';
+    element('use-published-section').hidden = false;
+    return;
+  }
+  element('route-edit-footer').hidden = false;
+  element('route-pdf-footer').hidden = isPreview;
   setEditBusy(false);
   if (!isPreview) return;
   if (new URLSearchParams(window.location.search).get('edit') === '1') openRouteEditor();
@@ -878,4 +893,21 @@ async function editRoute() {
   }
 }
 for (const button of editButtons) button.addEventListener('click',editRoute);
-load().catch(error => { (trip ? chatStatus : element('route-meta')).textContent = error.message; });
+load().catch(error => { (trip && !publishedId ? chatStatus : element('route-meta')).textContent = error.message; });
+
+element('use-published')?.addEventListener('click', async event => {
+  if (!publishedId) return;
+  const button = event.currentTarget;
+  const status = element('use-published-status');
+  button.disabled = true;
+  try {
+    const response = await fetch(endpoint + '/copy', {method:'POST'});
+    if (response.status === 401) throw Error('Войдите в аккаунт, затем вернитесь к маршруту.');
+    if (!response.ok) throw Error('Не удалось сохранить копию. Попробуйте ещё раз.');
+    const {route_id} = await response.json();
+    location.assign('/trip/result?route=' + encodeURIComponent(route_id));
+  } catch (error) {
+    status.textContent = error.message;
+    button.disabled = false;
+  }
+});

@@ -600,11 +600,12 @@ def _verified_url(value, host, prefix):
     return None
 
 
-def _image(entity):
+def _image(entity, filename=None):
     images = _claim_values(entity, 'P18')
-    if not images:
-        return None
-    filename = images[0]
+    if filename is None:
+        if not images:
+            return None
+        filename = images[0]
     if (not isinstance(filename, str) or len(filename) > 240 or re.search(r'[|\x00-\x1f]', filename) or not re.search(
             r'\.(?:jpe?g|png|webp)$', filename, re.IGNORECASE)):
         return None
@@ -648,6 +649,43 @@ def _image(entity):
             'license': license_name, 'license_url': license_url}
 
 
+def _gallery(entity, limit=4):
+    """Use image claims and Commons files tagged as depicting the exact item."""
+    images = []
+    seen = set()
+
+    def collect(names):
+        for name in names:
+            if len(images) >= limit:
+                break
+            if not isinstance(name, str):
+                continue
+            normalized = name.replace('_', ' ').casefold()
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+            try:
+                photo = _image(entity, name)
+            except WikimediaUnavailable:
+                break
+            if photo and all(item['source_url'] != photo['source_url'] for item in images):
+                images.append(photo)
+
+    collect(_claim_values(entity, 'P18')[:5])
+    qid = entity.get('id', '')
+    if len(images) < limit and re.fullmatch(r'Q[1-9][0-9]*', qid):
+        try:
+            result = _request(COMMONS_URL, {
+                'action': 'query', 'list': 'search', 'srnamespace': 6,
+                'srlimit': 8, 'srsearch': 'haswbstatement:P180=' + qid,
+            })
+        except WikimediaUnavailable:
+            return images
+        collect(item['title'][5:] for item in result.get('query', {}).get('search', [])
+                if item.get('ns') == 6 and item.get('title', '').startswith('File:'))
+    return images
+
+
 def _wikipedia_story(entity, page):
     if not page:
         return None
@@ -686,6 +724,27 @@ def _wikipedia_story(entity, page):
     }
 
 
+# Категории проверены по адресу и координатам памятника.
+EXACT_PHOTO_CATEGORIES = {
+    ('moscow', 'moscow-osm-node-1251707271'): 'Yanka Kupala Monument (Moscow)',
+    ('moscow', 'moscow-osm-node-1325967025'): 'Equestrian statue of Mikhail Kutuzov in Moscow',
+}
+
+
+def find_photos(poi):
+    category = EXACT_PHOTO_CATEGORIES.get((poi['city'], poi['poi_id']))
+    if category:
+        data = _request(COMMONS_URL, {'action': 'query', 'list': 'categorymembers',
+            'cmtitle': 'Category:' + category, 'cmnamespace': 6, 'cmlimit': 12})
+        files = [item['title'][5:] for item in data.get('query', {}).get('categorymembers', [])
+                 if item.get('ns') == 6 and item.get('title', '').startswith('File:')
+                 and not re.search(r'RR\d|ruble.coin|panorama', item['title'], re.IGNORECASE)]
+        return _gallery({'claims': {'P18': [
+            {'mainsnak': {'snaktype': 'value', 'datavalue': {'value': name}}} for name in files]}})
+    matched = _identify(poi)
+    return _gallery(matched[0]) if matched else []
+
+
 def build_story(poi):
     """Return a sourced text guide, None for an unverified match, or raise on source failure."""
     matched = _identify(poi)
@@ -706,8 +765,6 @@ def build_story(poi):
          'attribution': 'Участники Wikidata. Идентификация и структурированные данные.'},
     )
     story['match'] = {'wikidata_id': qid, 'confidence': 'high', 'method': method}
-    try:
-        story['image'] = _image(entity)
-    except WikimediaUnavailable:
-        story['image'] = None
+    story['images'] = _gallery(entity)
+    story['image'] = next(iter(story['images']), None)
     return story

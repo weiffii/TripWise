@@ -271,7 +271,7 @@ class GuideIntegrationTests(unittest.TestCase):
         self.assertEqual(detail['coverage'], 'catalog')
         self.assertEqual(detail['research_status'], 'pending')
         self.assertIn('Музей Москвы', detail['short_text'])
-        self.assertTrue(detail['full_text'])
+        self.assertIsNone(detail['full_text'])
         self.assertIsNone(detail['image'])
         self.wikimedia.assert_not_called()
 
@@ -288,11 +288,11 @@ class GuideIntegrationTests(unittest.TestCase):
                     continue
                 story = guide.catalog_story(poi)
                 self.assertEqual(story['coverage'], 'catalog', (city, poi_id))
-                self.assertIn(poi['name'], story['short_text'], (city, poi_id))
-                self.assertTrue(story['full_text'], (city, poi_id))
+                self.assertIn(guide.expand_names(poi['name']), story['short_text'], (city, poi_id))
+                self.assertIsNone(story['full_text'], (city, poi_id))
                 self.assertEqual(story['match']['method'], 'catalog_id', (city, poi_id))
                 self.assertIsNone(story['image'], (city, poi_id))
-                self.assertTrue(story['facts'], (city, poi_id))
+                self.assertEqual(story['facts'], [], (city, poi_id))
                 self.assertTrue(all(source['url'].startswith('https://') for source in story['sources']),
                                 (city, poi_id))
                 count += 1

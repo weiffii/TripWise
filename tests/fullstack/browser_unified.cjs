@@ -260,9 +260,8 @@ async function main(){
   }
   const guide = page.getByRole('tab',{name:'Аудиогид'});
   const detailRequests = guideCalls.stories.length;
-  const checkedAvailability = page.waitForResponse(response => availabilityUrl(new URL(response.url())));
   await guide.click();
-  await checkedAvailability;
+  await page.locator('.guide-card').first().waitFor({state:'visible'});
   await page.waitForFunction(() => !document.querySelector('#guide-availability').textContent);
   assert.equal(guideCalls.stories.length, detailRequests, 'guide list requests no individual story');
   assert.equal(await page.locator('#guide-days button').count(),preview.plan.days.length);
@@ -283,16 +282,13 @@ async function main(){
   await page.locator('.guide-card').first().click();
   assert.equal(await page.locator('#guide-detail-title').textContent(),rendered[0]);
   await page.locator('#guide-player-slot #guide-player.is-inline').waitFor({state:'visible'});
-  if (preview.city === 'moscow') {
-    assert.equal(guideCalls.stories.length, detailRequests + 1);
-    await page.getByText('Проверка факта', {exact:true}).click();
-    assert.equal(await page.getByRole('button',{name:'Озвучить факт: Проверка факта'}).isVisible(), true);
-    assert.equal(await page.getByRole('link',{name:'CC BY-SA 4.0'}).getAttribute('href'),'https://creativecommons.org/licenses/by-sa/4.0/');
-  }
+  assert.equal(await page.getByRole('button',{name:/Озвучить факт/}).count(),0);
+  assert.equal(await page.locator('[data-guide-length]').count(),0);
   assert.equal(await page.locator('#guide-play').textContent(),'Слушать');
   assert.ok((await page.locator('#guide-play').boundingBox()).height >= 52);
   await page.screenshot({path:path.join(artifacts,preview.city+'-inline-player.png')});
-  await page.locator('[data-guide-length=long]').click();
+  await page.locator('#guide-play').click();
+  await page.locator('#guide-play').getByText('Пауза', {exact:true}).waitFor();
   assert.equal(await page.locator('#guide-play').textContent(),'Пауза');
   await page.locator('#guide-show-map').click();
   await page.locator('#guide-player:not(.is-inline)').waitFor({state:'visible'});
@@ -303,7 +299,7 @@ async function main(){
   assert.equal(await page.locator('#guide-play').textContent(),'Продолжить');
   await page.locator('#guide-play').click();
   await page.locator('#guide-speed').selectOption('1.5');
-  assert.deepEqual(await page.evaluate(()=>speechSynthesis.calls.at(-1).slice(-2)),[1.5,'ru-RU']);
+  assert.deepEqual(await page.evaluate(()=>speechSynthesis.calls.at(-1).slice(-2)),[0.94 * 1.5,'ru-RU']);
   if (rendered.length > 1) {
     await page.locator('#guide-next').click();
     assert.equal(await page.locator('#guide-now').textContent(),rendered[1]);
@@ -312,14 +308,7 @@ async function main(){
   }
   await page.locator('#guide-dismiss-player').click();
   assert.doesNotMatch(await page.locator('#cost-note').textContent(), /синтетической планировочной моделью/);
-  const download = page.waitForEvent('download');
-  await page.locator('#download-travelbook').click();
-  const book = await download;
-  const localPdf = path.join(artifacts, preview.city+'-TravelBook.pdf');
-  await book.saveAs(localPdf);
-  const bytes = fs.readFileSync(localPdf).toString('latin1');
-  assert.match(bytes,/^%PDF-/);
-  assert.equal((bytes.match(/\/Type\s*\/Page\b/g)||[]).length,preview.plan.days.length+1);
+  assert.equal(await page.locator('#download-travelbook').isVisible(),false);
   if (preview.city === 'moscow') {
     // Подставляем ответ на подтверждение, чтобы отделить проверку обновления UI
     // от выбора конкретной операции и возможности пересобрать день маршрутизатором.
@@ -345,17 +334,20 @@ async function main(){
     await guide.click();
     assert.deepEqual(await page.locator('#guide-places strong').allTextContents(),rendered.filter(name=>name!==rendered[0]));
     await page.getByRole('tab',{name:'Маршрут',exact:true}).click();
-    const amendedDownload = page.waitForEvent('download');
-    await page.locator('#download-travelbook').click();
-    const amendedPdf = path.join(artifacts,'moscow-TravelBook-updated.pdf');
-    await (await amendedDownload).saveAs(amendedPdf);
-    assert.notDeepEqual(fs.readFileSync(amendedPdf),fs.readFileSync(localPdf),'export reflects updated itinerary');
     for (const url of [messageUrl,decideUrl,baseUrl]) await page.unroute(url);
     await page.reload();
     await page.locator('#save-trip').waitFor({state:'visible'});
   }
 
   await page.locator('#save-trip').click();await page.waitForURL('**/trip/result?route=*',{timeout:15000});
+  const download = page.waitForEvent('download');
+  await page.locator('#download-travelbook').click();
+  const book = await download;
+  const localPdf = path.join(artifacts, preview.city+'-TravelBook.pdf');
+  await book.saveAs(localPdf);
+  const bytes = fs.readFileSync(localPdf).toString('latin1');
+  assert.match(bytes,/^%PDF-/);
+  assert.equal((bytes.match(/\/Type\s*\/Page\b/g)||[]).length,preview.plan.days.length+1);
   const routeId=new URL(page.url()).searchParams.get('route');const saved=await json(await context.request.get(base+'/api/planned-trips/'+routeId));
   assert.equal(saved.city,preview.city);generated.push({routeId,previewId,owner:preview.owner_context,version:saved.version});assert.equal(counts().planned_trips,generated.length);
   const retry=await json(await context.request.post(base+'/api/route-previews/'+previewId+'/save',{headers:{Origin:base,'X-TripWise-Draft-Owner':preview.owner_context},data:{version:preview.version}}));
@@ -475,7 +467,7 @@ await page.locator('#finish-questionnaire').click();await page.waitForURL('**/tr
  const theme=await page.locator('html').getAttribute('data-theme');await page.locator('[data-theme-toggle]').click();assert.notEqual(await page.locator('html').getAttribute('data-theme'),theme);
  await page.screenshot({path:path.join(artifacts,'mobile-home.png'),fullPage:false});
  assert.deepEqual(errors,[],'no page JS errors');
- const report={status:'passed',cities:generated.map(x=>x.routeId),checks:['real Moscow+Shanghai engines','no DB persistence until explicit Save','idempotent Save','2 independent routes','edit fork + regenerate + guarded Save','delete cancel+confirm','logo home','375px theme+overflow','five results with full-catalog search and persistent selections','two edit buttons, dialog close, saved route fork','five wizard steps with validation and Back','aligned actions, side map and full-screen selection on mobile','day guide order, food excluded, player persistent on map (speech mock)','real TravelBook download (cover + page per day)','guide and PDF refresh after confirmed assistant response','calendar range, local time, 14-day limit and mobile cancel','editable profile guarded owner and persistence, separate trips/profile/atlas URLs','profile atlas countries and labeled cities on country outlines, zoom, delete refresh and mobile width','full-screen selected geometry and navigation with coordinates, geolocation and turn steps'],externalNetwork:'blocked',screenshots:artifacts};
+ const report={status:'passed',cities:generated.map(x=>x.routeId),checks:['real Moscow+Shanghai engines','no DB persistence until explicit Save','idempotent Save','2 independent routes','edit fork + regenerate + guarded Save','delete cancel+confirm','logo home','375px theme+overflow','five results with full-catalog search and persistent selections','two edit buttons, dialog close, saved route fork','five wizard steps with validation and Back','aligned actions, side map and full-screen selection on mobile','day guide order, food excluded, player persistent on map (speech mock)','real TravelBook download (cover + page per day)','guide refresh after confirmed assistant response','calendar range, local time, 14-day limit and mobile cancel','editable profile guarded owner and persistence, separate trips/profile/atlas URLs','profile atlas countries and labeled cities on country outlines, zoom, delete refresh and mobile width','full-screen selected geometry and navigation with coordinates, geolocation and turn steps'],externalNetwork:'blocked',screenshots:artifacts};
  fs.writeFileSync(path.join(artifacts,'result.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }
 main().catch(error=>{console.error(error.stack);console.error('QA temp server log:',path.join(work,'server.log'));process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server&&server.exitCode===null){server.kill('SIGTERM');await new Promise(resolve=>{server.once('exit',resolve);setTimeout(resolve,5000);});}if(log!==undefined)fs.closeSync(log);});
