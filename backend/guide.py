@@ -76,14 +76,19 @@ def cached_photos(db, city, poi_id):
 
 @router.get('/poi/{poi_id}/photos')
 def point_photos(city: City, poi_id: Annotated[str, Path(min_length=1, max_length=POI_ID_MAX)]):
+    return lookup_point_photos(city, poi_id)
+
+
+def lookup_point_photos(city, poi_id, *, public_catalog=False, refresh_missing=False):
     poi = get_poi(city, poi_id)
-    if not poi or not eligible(poi):
+    if not poi or not eligible(poi, public_catalog=public_catalog):
         return {'images': []}
     with LOOKUP_LOCKS[hash((city, poi_id)) % len(LOOKUP_LOCKS)]:
         with database() as db:
             checked_at, cached = cached_photos(db, city, poi_id)
         photos = place_gallery(city, poi_id, {'images': cached})
-        if len(photos) >= 2 or time() - checked_at < (POSITIVE_TTL if cached else NEGATIVE_TTL):
+        ttl = POSITIVE_TTL if cached else (0 if refresh_missing else NEGATIVE_TTL)
+        if len(photos) >= 2 or time() - checked_at < ttl:
             return {'images': photos}
         try:
             found = find_photos(poi)
@@ -132,9 +137,11 @@ def get_poi(city, poi_id):
     }
 
 
-def eligible(poi):
-    if (poi['category'] not in GUIDE_CATEGORIES or poi.get('kind') in EXCLUDED_KINDS or poi.get('synthetic')
-            or EXCLUDED_NAMES.match(poi['name'].strip())):
+def eligible(poi, *, public_catalog=False):
+    if poi.get('synthetic'):
+        return False
+    if not public_catalog and (poi['category'] not in GUIDE_CATEGORIES or poi.get('kind') in EXCLUDED_KINDS
+                               or EXCLUDED_NAMES.match(poi['name'].strip())):
         return False
     coords = poi.get('coordinates') or {}
     lat, lon = coords.get('latitude'), coords.get('longitude')
@@ -223,12 +230,17 @@ def availability(city: City, body: AvailabilityRequest):
 
 @router.get('/poi/{poi_id}')
 def point_guide(city: City, poi_id: Annotated[str, Path(min_length=1, max_length=POI_ID_MAX)], quick: bool = False):
+    return guide_reference(city, poi_id, quick=quick)
+
+
+def guide_reference(city, poi_id, *, quick=False, research=False, public_catalog=False):
     poi = get_poi(city, poi_id)
     if poi is None:
         raise HTTPException(404, 'Место отсутствует в каталоге.')
-    if curated := editorial_story(city, poi_id):
+    curated = editorial_story(city, poi_id)
+    if curated and not research:
         return response_for(poi, 'available', curated)
-    if not eligible(poi):
+    if not eligible(poi, public_catalog=public_catalog):
         return response_for(poi, 'excluded')
     if quick and poi['category'] in CATALOG_CATEGORIES:
         now = time()
@@ -243,6 +255,18 @@ def point_guide(city: City, poi_id: Annotated[str, Path(min_length=1, max_length
         if story and now - updated <= STALE_TTL:
             return response_for(poi, 'available', story, updated, stale=True)
         return fallback_response(poi, 'pending')
+    if research and curated:
+        verified = guide_reference_from_sources(poi)
+        if (verified.get('match') or {}).get('confidence') == 'high':
+            return {**verified, 'full_text': curated['full_text'] + '\n\n' + verified['full_text'],
+                    'facts': curated['facts'] + verified['facts'],
+                    'sources': curated['sources'] + verified['sources']}
+        return response_for(poi, 'available', curated)
+    return guide_reference_from_sources(poi)
+
+
+def guide_reference_from_sources(poi):
+    city, poi_id = poi['city'], poi['poi_id']
     # A repeat click or concurrent request for the same object shares the result.
     with LOOKUP_LOCKS[hash((city, poi_id)) % len(LOOKUP_LOCKS)]:
         now = time()

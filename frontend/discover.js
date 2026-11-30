@@ -39,12 +39,13 @@
     entries.forEach(({target, isIntersecting}) => {
       if (!isIntersecting) return;
       photoObserver.unobserve(target);
-      const url = '/api/guide/poi/' + encodeURIComponent(target.dataset.point) + '?city=' + encodeURIComponent(target.dataset.city);
+      const url = '/api/guide/poi/' + encodeURIComponent(target.dataset.point) + '/photos?city=' + encodeURIComponent(target.dataset.city);
       photoQueue = photoQueue.then(async () => {
         if (!target.isConnected) return;
         const response = await fetch(url, {signal: AbortSignal.timeout(12000)});
         if (!response.ok) return;
-        const {image} = await response.json();
+        const {images} = await response.json();
+        const image = images?.[0];
         if (image?.url) {
           target.resolvePhoto(image.url);
           if (image.author) target.append(make('small', [image.author, image.license].filter(Boolean).join(' · ')));
@@ -91,6 +92,28 @@
     };
     return button;
   }
+  function practicalPanel(data = {}) {
+    const panel = make('dl', '', 'discover-practical');
+    const add = (label, value) => panel.append(make('dt', label), make('dd', value));
+    add('Категория', data.category || 'Достопримечательность');
+    let hours = data.hours?.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su)\b/g, day =>
+      ({Mo:'Пн',Tu:'Вт',We:'Ср',Th:'Чт',Fr:'Пт',Sa:'Сб',Su:'Вс'})[day]);
+    if (hours === '24/7') hours = 'Круглосуточно';
+    if (!hours && data.weekly?.[0] && data.weekly.every(window => window?.join('–') === data.weekly[0].join('–'))) {
+      hours = 'Ежедневно, ' + data.weekly[0].join('–');
+    }
+    if (!hours && data.weekly) hours = data.weekly.map((window, i) => {
+      const day = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][i];
+      return day + ': ' + (window ? window.join('–') : 'закрыто');
+    }).join(' · ');
+    add('Режим работы', hours ? (data.approximate_hours ? 'Ориентир: ' : '') + hours : 'Уточните перед визитом');
+    const amount = data.price == null ? 'Данных нет' :
+      (data.approximate_price ? '≈ ' : '') + new Intl.NumberFormat('ru-RU', {
+        style:'currency', currency:data.currency, maximumFractionDigits:2
+      }).format(data.price) + ' / чел.';
+    add(data.food ? 'Средний чек' : 'Билет / вход', amount);
+    return panel;
+  }
   async function render() {
     const status = make('p', '', 'discover-status');
     status.setAttribute('role', 'status');
@@ -135,9 +158,51 @@
           }).catch(() => {});
         }
         info.append(credit);
+        const historySources = make('p', '', 'discover-history-sources');
+        function showSources(sources) {
+          historySources.replaceChildren();
+          for (const source of sources || []) {
+            if (!source.url?.startsWith('https://')) continue;
+            const link = make('a', source.title || 'Источник справки');
+            link.href = source.url;
+            if (historySources.children.length) historySources.append(' · ');
+            historySources.append(link);
+          }
+        }
+        if (item.kind === 'place') {
+          info.insertBefore(practicalPanel(item.practical || undefined), info.querySelector('.discover-narrative'));
+          info.append(historySources);
+          showSources(item.sources);
+        }
         const layout = make('article', '', 'discover-place-layout');
         layout.append(cover, info);
         root.append(layout);
+
+        if (item.point && saved && (!item.text_ready || !item.images?.length)) {
+          const endpoint = '/item/place/' + encodeURIComponent(item.id);
+          const refresh = async () => {
+            for (let remaining = 12; remaining > 0; remaining--) {
+              await new Promise(resolve => setTimeout(resolve, 5000));
+              if (!root.isConnected) return;
+              const update = await request(endpoint);
+              if (update.images?.length > (item.images?.length || 0)) {
+                item.images = update.images;
+                updateGallery(update.images);
+                if (item.text_ready) return;
+              }
+              if (update.text_ready) {
+                info.querySelector('.discover-narrative').textContent = update.description;
+                showSources(update.sources);
+                item.text_ready = true;
+                status.textContent = '';
+                if (item.images?.length) return;
+              }
+            }
+            status.textContent = '';
+          };
+          void request('/place-content/' + encodeURIComponent(item.id), {method:'POST'})
+            .then(() => refresh()).catch(() => {});
+        }
 
         if (item.days) {
           const back = countryLink(item.city);
@@ -176,7 +241,16 @@
       }
       const personal = params.has('favorites') && document.querySelector('#discover-page');
       if (personal) root.append(make('h1', 'Избранное'));
+      let places = [];
+      let offset = 0;
+      let placeCity = '';
+      let placeCountry = '';
+      let searchTerm = '';
+      let loading = false;
       const items = personal ? saved || [] : await request('');
+      const more = make('button', 'Показать ещё места', 'outline-button discover-more');
+      more.type = 'button';
+      more.hidden = true;
       if (personal && !saved) status.textContent = 'Войдите в аккаунт, чтобы увидеть избранное.';
       const tabs = make('div', '', 'discover-tabs');
       const grid = make('div', '', country && !personal ? 'discover-route-list' : 'discover-grid');
@@ -197,18 +271,93 @@
         season = filter('Сезон', [['','Все сезоны'],['spring','Весна'],['summer','Лето'],['autumn','Осень'],['winter','Зима']]);
         pace = filter('Темп отдыха', [['','Любой темп'],['balanced','Смешанный'],['intensive','Активный'],['relaxed','Спокойный']]);
       } else if (!personal) {
-        controls.append(...Object.keys(countries).map(countryLink));
+        controls.classList.add('discover-country-city');
+        function selector(label, options) {
+          const select = make('select', '', 'discover-filter-pill');
+          select.setAttribute('aria-label', label);
+          for (const [value, title] of options) {
+            const option = make('option', title); option.value = value; select.append(option);
+          }
+          controls.append(select);
+          return select;
+        }
+        const countrySelect = selector('Страна', [['','Страна'], ...Object.entries(countries)]);
+        const citySelect = selector('Город', [['','Город'],['moscow','Москва'],['shanghai','Шанхай']]);
+        function resetPlaces() {
+          places = []; offset = 0;
+          draw();
+          void loadPlaces();
+        }
+        countrySelect.onchange = () => {
+          placeCountry = countrySelect.value;
+          if (placeCity && placeCountry && placeCity !== placeCountry) citySelect.value = placeCity = '';
+          resetPlaces();
+        };
+        citySelect.onchange = () => {
+          placeCity = citySelect.value;
+          if (placeCountry && placeCity && placeCountry !== placeCity) countrySelect.value = placeCountry = '';
+          resetPlaces();
+        };
+        const form = make('form', '', 'discover-search');
+        form.setAttribute('role', 'search');
+        const input = make('input');
+        input.type = 'search'; input.maxLength = 100; input.placeholder = 'Название места';
+        input.setAttribute('aria-label', 'Название места');
+        input.hidden = true;
+        const button = make('button', 'Поиск', 'outline-button');
+        button.type = 'button';
+        button.setAttribute('aria-expanded', 'false');
+        button.onclick = () => {
+          if (input.hidden) {
+            input.hidden = false; button.setAttribute('aria-expanded', 'true'); input.focus();
+          } else form.requestSubmit();
+        };
+        form.onsubmit = event => {
+          event.preventDefault();
+          searchTerm = input.value.trim();
+          if (searchTerm) mode = 'place';
+          resetPlaces();
+        };
+        input.addEventListener('search', () => {
+          if (!input.value && searchTerm) form.requestSubmit();
+        });
+        form.append(input, button); controls.append(form);
+
       }
-      root.append(controls, tabs, status, grid);
+      root.append(controls, tabs, status, grid, more);
+      async function loadPlaces() {
+        if (loading || offset === null) return;
+        loading = true; more.disabled = true;
+        const city = placeCity || placeCountry;
+        const term = searchTerm;
+        try {
+          const query = new URLSearchParams({offset:String(offset), limit:'30'});
+          if (city) query.set('city', city);
+          if (term) query.set('q', term);
+          const page = await request('/places?' + query);
+          if (city === (placeCity || placeCountry) && term === searchTerm) {
+            places.push(...page.items);
+            offset = page.next_offset ?? null;
+            status.textContent = 'Мест в каталоге: ' + page.total.toLocaleString('ru-RU');
+            draw();
+          }
+        } catch (error) { status.textContent = error.message; }
+        finally {
+          loading = false; more.disabled = false;
+          if (city !== (placeCity || placeCountry) || term !== searchTerm) void loadPlaces();
+        }
+      }
+      more.onclick = loadPlaces;
       let mode = personal ? 'route' : 'all';
       const filters = personal ? [['route','Избранные маршруты'],['place','Избранные места']] : [['all','Всё'],['route','Маршруты'],['place','Места']];
       function draw() {
         grid.replaceChildren();
         for (const button of tabs.children) button.setAttribute('aria-pressed', button.dataset.mode === mode);
-        const visible = items.filter(item => (!country || personal ||
+        more.hidden = Boolean(country || personal || mode === 'route' || offset === null);
+        const visible = [...items, ...places].filter(item => (!(placeCity || placeCountry) || item.city === (placeCity || placeCountry)) && (!country || personal ||
           (item.kind === 'route' && item.city === country && (!season.value || item.dates.some(day => seasonOf(day) === season.value))
            && (!pace.value || item.pace === pace.value))) && (mode === 'all' || item.kind === mode) && (!personal || favorites.has(key(item))));
-        if (!visible.length) grid.append(make('p', mode === 'route' && !personal ? 'Здесь появятся опубликованные маршруты.' : 'Пока здесь пусто.'));
+        if (!visible.length) grid.append(make('p', mode === 'route' && !personal ? 'Нет опубликованных маршрутов по этому фильтру.' : searchTerm ? 'Места не найдены. Попробуйте другое название.' : 'Пока здесь пусто.'));
         const seen = new Set();
         visible.forEach((item, index) => {
           const collection = !country && !personal && item.kind === 'route';
@@ -236,6 +385,7 @@
         if (!country || personal) tabs.append(b);
       });
       draw();
+      if (!personal && !country) await loadPlaces();
     } catch (error) { status.textContent = error.message; root.append(status); }
   }
   const publish = document.querySelector('#discover-publish');

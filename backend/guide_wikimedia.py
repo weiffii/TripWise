@@ -733,6 +733,7 @@ def _wikipedia_story(entity, page):
 
 # Категории проверены по адресу и координатам памятника.
 EXACT_PHOTO_CATEGORIES = {
+    ('shanghai', 'shanghai-demo:m50'): 'M50 Creative Park',
     ('moscow', 'moscow-osm-node-1251707271'): 'Yanka Kupala Monument (Moscow)',
     ('moscow', 'moscow-osm-node-1325967025'): 'Equestrian statue of Mikhail Kutuzov in Moscow',
 }

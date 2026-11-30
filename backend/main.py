@@ -18,6 +18,7 @@ from backend.drafts import init_drafts, router as drafts_router
 from backend.guide import init_guide, router as guide_router
 from backend.shanghai import init_routes, router as shanghai_router
 
+from backend.guide_snapshot import import_guide_snapshot
 from backend.mai_guide import init_mai_guide, queue_published_guides, router as mai_guide_router
 from backend.feed import init_feed, router as feed_router
 
@@ -31,6 +32,7 @@ async def lifespan(app):
     init_routes()
     init_guide()
     init_mai_guide()
+    import_guide_snapshot()
     init_feed()
     queue_published_guides()
     yield

@@ -228,7 +228,9 @@ async function main(){
   await page.getByRole('heading',{name:'Рекомендованные приложения'}).waitFor();
   assert.equal(await page.locator('#trip-panel-route').isVisible(),false);
   await tips.press('ArrowLeft');
-  assert.equal(await page.getByRole('tab',{name:'Аудиогид'}).getAttribute('aria-selected'),'true');
+  await page.locator('#guide-pro-dialog').waitFor({state:'visible'});
+  await page.getByRole('button',{name:'Оформить подписку',exact:true}).click();
+  assert.equal(await page.getByRole('tab',{name:'Гид'}).getAttribute('aria-selected'),'true');
   await page.getByRole('tab',{name:'Маршрут'}).click();
   const editor = page.locator('#route-editor');
   assert.equal(await editor.isVisible(), false);
@@ -258,7 +260,7 @@ async function main(){
     assert.equal(await stop.evaluate(node => node === document.activeElement),true);
     await page.setViewportSize({width: 1440, height: 1000});
   }
-  const guide = page.getByRole('tab',{name:'Аудиогид'});
+  const guide = page.getByRole('tab',{name:'Гид'});
   const detailRequests = guideCalls.stories.length;
   await guide.click();
   await page.locator('.guide-card').first().waitFor({state:'visible'});

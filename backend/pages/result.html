@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ваш маршрут — TripWise</title>
   <script src="/theme.js?v=20261122-unified2"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261129-guide17">
+  <link rel="stylesheet" href="/styles.css?v=20261130-pro2">
   <script src="/destination-visuals.js?v=20261122-editor1" defer></script>
   <script src="/route-map.js?v=20261123-stop-details" defer></script>
   <script src="/guide-stories.js?v=2" defer></script>
   <script src="/place-gallery.js?v=2" defer></script>
   <link rel="stylesheet" href="/discover.css?v=gallery2">
-  <script src="/route-guide.js?v=18" defer></script>
+  <script src="/route-guide.js?v=19" defer></script>
   <script src="/travelbook.js?v=2" defer></script>
   <link rel="stylesheet" href="/trip-navigation.css?v=1">
   <script src="/trip-navigation.js?v=1" defer></script>
@@ -25,7 +25,7 @@
     <section class="page-hero questionnaire-hero route-result-hero"><div class="hero-content"><p class="eyebrow">ВАША ПОЕЗДКА</p><h1 class="trips-heading" id="route-title">Ваш маршрут</h1><p id="route-meta" class="form-intro" role="status">Загружаем поездку…</p></div></section>
     <div id="trip-result-tabs" class="trip-result-tabs" role="tablist" aria-label="Ваша поездка" hidden>
       <button id="trip-tab-route" type="button" role="tab" aria-selected="true" aria-controls="trip-panel-route">Маршрут</button>
-      <button id="trip-tab-guide" type="button" role="tab" aria-selected="false" aria-controls="trip-panel-guide" tabindex="-1">Аудиогид</button>
+      <button id="trip-tab-guide" type="button" role="tab" aria-selected="false" aria-controls="trip-panel-guide" tabindex="-1">Гид</button>
       <button id="trip-tab-tips" type="button" role="tab" aria-selected="false" aria-controls="trip-panel-tips" tabindex="-1">Полезные советы</button>
     </div>
     <div id="trip-panel-route" role="tabpanel" aria-labelledby="trip-tab-route">
@@ -197,6 +197,23 @@
       <button id="use-published" type="button" class="route-edit-button">Сохранить в мои поездки</button>
       <p id="use-published-status" role="status"></p>
     </section>
+    <dialog id="guide-pro-dialog" class="guide-pro-dialog" aria-labelledby="guide-pro-title" aria-describedby="guide-pro-demo">
+      <div class="guide-pro-hero" aria-hidden="true"></div>
+      <button id="guide-pro-close" class="outline-button guide-pro-close" type="button" aria-label="Закрыть окно подписки" autofocus>×</button>
+      <div class="guide-pro-body">
+        <p class="guide-pro-kicker">Тариф</p>
+        <h2 id="guide-pro-title">TripWise Pro</h2>
+        <p id="guide-pro-demo" class="guide-pro-badge" aria-label="Демонстрационный тариф, без оплаты">₽₽₽</p>
+        <ul class="guide-pro-benefits">
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21V5m0 15c-3-3-6-4-10-3V4c4-1 7 0 10 2 3-2 6-3 10-2v13c-4-1-7 0-10 3z"/></svg><div><strong>Гид</strong><span>Аудиорассказы и исторические справки о достопримечательностях</span></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0z M12 7a3 3 0 1 0 0 6 3 3 0 1 0 0-6z"/></svg><div><strong>Новые маршруты без ограничений</strong></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16zM14 6l4 4"/></svg><div><strong>Запросы на редактирование маршрутов без ограничений</strong></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 18l3 3 4-1 3 1 4-1 4 1 2-3M4 17l-2-4h20l-2 4M6 13V8h12v5M9 8V4h6v4"/></svg><div><strong>Круизные маршруты</strong></div><small>В разработке</small></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M3 16l5-5 4 4 3-3 6 6 M16 7h.01"/></svg><div><strong>Поиск мест по фото</strong></div><small>В разработке</small></li>
+        </ul>
+        <button id="guide-pro-connect" type="button">Оформить подписку <span aria-hidden="true">→</span></button>
+      </div>
+    </dialog>
   </main>
 </body>
 </html>

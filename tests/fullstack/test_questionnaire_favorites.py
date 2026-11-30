@@ -6,7 +6,7 @@ class QuestionnaireFavoritesTests(LiveServerTests):
         path = '/api/discover/favorites'
         self.assertEqual(self.request(path)[0], 401)
         self.assertEqual(self.register()[0], 201)
-        for item in ('zaryadye', 'bund', 'yuyuan', 'ukraina'):
+        for item in ('zaryadye', 'bund', 'yuyuan'):
             code, _, _ = self.request(f'/api/discover/favorite/place/{item}?enabled=true', {}, method='PUT')
             self.assertEqual(code, 200)
 
@@ -25,4 +25,23 @@ class QuestionnaireFavoritesTests(LiveServerTests):
         for key, (city, point) in expected.items():
             self.assertEqual((items[key]['city'], items[key]['point']), (city, point))
             self.assertIn(point, catalog_ids[city])
-        self.assertNotIn('point', items['ukraina'])
+        self.assertNotIn('ukraina', items)
+        self.assertEqual(self.request('/api/discover/item/place/ukraina')[0], 404)
+        self.assertEqual(self.request('/api/discover/favorite/place/ukraina?enabled=true', {}, method='PUT')[0], 404)
+
+    def test_catalog_is_paginated_without_publishing_a_route(self):
+        status, routes, _ = self.request('/api/discover')
+        self.assertEqual(status, 200)
+        self.assertEqual(routes, [])
+        status, first, _ = self.request('/api/discover/places?city=moscow&limit=3')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(first['items']), 3)
+        self.assertGreater(first['total'], 3)
+        status, following, _ = self.request(f"/api/discover/places?city=moscow&limit=3&offset={first['next_offset']}")
+        self.assertEqual(status, 200)
+        self.assertTrue(set(p['id'] for p in first['items']).isdisjoint(p['id'] for p in following['items']))
+        self.assertTrue(all(p['city'] == 'moscow' and p['kind'] == 'place' for p in first['items']))
+        status, shanghai, _ = self.request('/api/discover/places?city=shanghai&limit=3')
+        self.assertEqual(status, 200)
+        self.assertTrue(all(p['city'] == 'shanghai' for p in shanghai['items']))
+        self.assertGreater(shanghai['total'], 3)

@@ -32,6 +32,14 @@ def commons_photo(filename, author, version):
 
 
 EXTRAS = {
+    ('shanghai', 'shanghai-demo:history-museum'): [
+        commons_photo('Shanghai_City_History_Museum_from_west_side.jpg', 'そらみみ', '4.0'),
+        commons_photo('Shanghai_History_Museum_20181021.jpg', 'Simon Wade', '4.0'),
+    ],
+    ('shanghai', 'shanghai-demo:m50'): [
+        commons_photo('201703_M50_Creative_Park.jpg', 'MNXANL', '4.0'),
+        commons_photo('M50_Entrance.jpg', 'Marshmack', '4.0'),
+    ],
     ('shanghai', 'shanghai-demo:yu-garden'): [
         commons_photo('Yu_Garden_Shanghai_November_2017_015.jpg', 'King of Hearts', '4.0')],
     ('moscow', 'moscow-cultural-104'): [

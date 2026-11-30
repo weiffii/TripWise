@@ -35,7 +35,26 @@
   let availabilityRequest, availabilityError, prefetchTimer, backgroundRequest;
   let detailVersion = 0, audioFact = null, audioStory = null;
 
+  const proDialog = el('guide-pro-dialog');
+  const supportsProDialog = typeof proDialog?.showModal === 'function';
+  let proPreview = false;
+  if (supportsProDialog) {
+    el('guide-pro-close').addEventListener('click', () => proDialog.close());
+    el('guide-pro-connect').addEventListener('click', () => {
+      proPreview = true;
+      proDialog.close();
+      switchTab(1, true);
+    });
+    proDialog.addEventListener('close', () => {
+      if (!proPreview) tabs.find(tab => tab.getAttribute('aria-selected') === 'true')?.focus();
+    });
+  }
+
   function switchTab(index, focus = false) {
+    if (index === 1 && supportsProDialog && !proPreview) {
+      if (!proDialog.open) proDialog.showModal();
+      return;
+    }
     tabs.forEach((tab, position) => {
       const active = position === index;
       panels[position].hidden = !active;

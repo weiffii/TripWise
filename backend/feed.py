@@ -1,15 +1,21 @@
 """Лента: публикуются только выбранные владельцем сохранённые маршруты."""
 import json
+import math
+import unicodedata
 import sqlite3
+from functools import lru_cache
+from itertools import zip_longest
 from time import time
 from uuid import uuid4
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from backend.mai_guide import feed_story, queue_guide
+from backend.mai_guide import CACHE_REVISION, feed_story, queue_guide, story_sentences
 from backend.guide_editorial import editorial_story
-from backend.guide_photos import place_photo, place_gallery
+from backend.guide import cached_photos, get_poi, LANGUAGE, VERSION, PREVIOUS_VERSION, stored_stories
+from backend.guide_photos import place_gallery
+from backend.place_catalog import city_places
 from backend.accounts import current_user, database, same_origin
 
 router = APIRouter(prefix='/api/discover')
@@ -18,13 +24,121 @@ PLACES = {
     'zaryadye': ('Парк «Зарядье»', 'moscow', 'Парк рядом с Кремлём. С прогулочных дорожек открывается вид на Москву-реку и исторические здания Варварки.'),
     'yuyuan': ('Квартал Юйюань', 'shanghai', 'Исторический квартал вокруг сада Юйюань. Здесь можно пройтись по торговым улочкам и рассмотреть традиционную архитектуру. На фото — фасад в квартале.'),
     'bund': ('Набережная Вайтань', 'shanghai', 'Прогулочная набережная на западном берегу Хуанпу. Отсюда видно вечернюю панораму небоскрёбов Пудуна.'),
-    'ukraina': ('Гостиница «Украина»', 'moscow', 'Одна из московских высоток на изгибе Москвы-реки. На здание хорошо смотреть с противоположной набережной.'),
+}
+LEGACY_CARDS = {
+    ('moscow', 'moscow-cultural-p50'): ('zaryadye', 'zaryadye'),
+    ('shanghai', 'shanghai-demo:bund'): ('bund', 'shanghai'),
 }
 PLANNING_POINTS = {
     'zaryadye': 'moscow-cultural-p50',
     'yuyuan': 'shanghai-demo:yu-garden',
     'bund': 'shanghai-demo:bund',
 }
+
+
+City = Literal['moscow', 'shanghai']
+NON_ATTRACTION_KINDS = {
+    'restaurant', 'cafe', 'bar', 'food_court', 'fast_food', 'bakery',
+    'hotel', 'hostel', 'guest_house', 'station', 'transport',
+}
+
+
+@lru_cache(maxsize=2)
+def discover_catalog(city):
+    """Canonical current catalog; synthetic identities are not public places."""
+    records = {}
+    for key, raw in city_places(city).items():
+        provenance = raw.get('provenance') or {}
+        category = raw.get('primary_category') or next(iter(raw.get('categories') or ()), None)
+        if (provenance.get('is_synthetic') or 'synthetic' in provenance.get('identity', '')
+                or raw.get('source_type') == 'synthetic' or category == 'cafes'
+                or raw.get('kind') in NON_ATTRACTION_KINDS):
+            continue
+        records[key] = raw
+    return records
+
+
+def place_identity(key):
+    city, separator, point = key.partition(':')
+    if not separator or city not in CITIES or point not in discover_catalog(city):
+        raise HTTPException(404, 'Место не найдено.')
+    return city, point
+
+
+def place_card(db, key, known_stories=None):
+    city, point = place_identity(key)
+    poi = get_poi(city, point)
+    if not poi:
+        raise HTTPException(404, 'Место не найдено.')
+    if known_stories is None:
+        known_stories = stored_stories(city, [point], PREVIOUS_VERSION)
+        known_stories.update({k: v for k, v in stored_stories(city, [point]).items() if v[1]})
+    story = known_stories.get(point, (0, None))[1] or {}
+    try:
+        _, cached = cached_photos(db, city, point)
+    except sqlite3.OperationalError as error:
+        if 'no such table' not in str(error):
+            raise
+        cached = []
+    generated = feed_story(db, city, point) or {}
+    gallery, summary, legacy, verified = place_materials(city, point, story, cached, generated)
+    photo = next(iter(gallery), {})
+    if summary:
+        summary = ' '.join(story_sentences(summary)[:4])
+    image_url = photo.get('url') or (f'/assets/feed/{legacy[1]}.jpg' if legacy else None)
+    return dict(kind='place', id=key, title=poi['name'], location=CITIES[city],
+                city=city, point=point, images=gallery,
+                description=summary or 'Проверенное описание пока недоступно.',
+                text_ready=bool(generated.get('short_text')),
+                sources=generated.get('sources') or verified.get('sources') or [],
+                image=image_url, source=photo.get('source_url'),
+                credit=' · '.join(filter(None, (photo.get('author'), photo.get('license')))))
+
+
+def place_materials(city, point, story, cached, generated):
+    gallery = place_gallery(city, point, {**story, 'images': [*cached, *(story.get('images') or [])]})
+    verified = editorial_story(city, point) or story
+    legacy = LEGACY_CARDS.get((city, point))
+    summary = generated.get('short_text') or verified.get('short_text') or (PLACES[legacy[0]][2] if legacy else None)
+    return gallery, summary, legacy, verified
+
+
+def ranked_places(db, keys):
+    stories = {}
+    for version in (PREVIOUS_VERSION, VERSION):
+        rows = db.execute('SELECT city, poi_id, payload FROM guide_stories '
+                          'WHERE language=? AND version=? AND payload IS NOT NULL', (LANGUAGE, version))
+        stories.update({(row[0], row[1]): json.loads(row[2]) for row in rows})
+    photos = {(row[0], row[1]): json.loads(row[2]) for row in db.execute(
+        'SELECT city, poi_id, payload FROM guide_photo_cache')}
+    generated = {(row[0], row[1]): json.loads(row[2]) for row in db.execute(
+        'SELECT city, poi_id, payload FROM mai_feed_stories WHERE revision=?', (CACHE_REVISION,))}
+
+    def completeness(key):
+        city, _, point = key.partition(':')
+        identity = city, point
+        gallery, summary, legacy, _ = place_materials(
+            city, point, stories.get(identity) or {}, photos.get(identity) or [], generated.get(identity) or {})
+        return bool(gallery or legacy) + bool(summary and summary.strip())
+
+    return sorted(keys, key=completeness, reverse=True)
+
+
+@lru_cache(maxsize=3)
+def browse_keys(city):
+    def local_keys(destination):
+        highlights = [point for alias, point in PLANNING_POINTS.items() if PLACES[alias][1] == destination]
+        catalog = discover_catalog(destination)
+        ordered = sorted(catalog, key=lambda key: (
+            key not in highlights, destination == 'shanghai' and not key.startswith('shanghai-demo:'),
+            (catalog[key].get('name_ru') or catalog[key]['name']).casefold(), key,
+        ))
+        return [f'{destination}:{key}' for key in ordered]
+
+    if city:
+        return tuple(local_keys(city))
+    return tuple(key for pair in zip_longest(*(local_keys(destination) for destination in CITIES))
+                 for key in pair if key)
 
 
 def init_feed():
@@ -42,47 +156,12 @@ def init_feed():
         """)
 
 
-def visit_ids(plan):
-    for day in plan.get('days', []):
-        meals = {slot.get('poi_id') for slot in plan.get('moscow_meals', {}).get(day.get('date'), {}).values()}
-        for event in day.get('events', day.get('visits', [])):
-            point = event.get('poi_id')
-            if point and point not in meals and event.get('type', 'visit') == 'visit':
-                yield point
-
-
-def published_places(db):
-    for row in db.execute('SELECT p.city, p.plan FROM planned_trips p JOIN feed_routes f USING(route_id)'):
-        for point in visit_ids(json.loads(row['plan'])):
-            yield f'{row["city"]}:{point}'
-
-
-def card(db, kind, key, known_places=None):
+def card(db, kind, key):
     if kind == 'place':
         if key not in PLACES:
-            if key not in (known_places if known_places is not None else set(published_places(db))):
-                raise HTTPException(404, 'Место не найдено.')
-            from backend.guide import get_poi, stored_stories, fallback_response, PREVIOUS_VERSION, cached_photos
-            city, point = key.split(':', 1)
-            poi = get_poi(city, point)
-            if not poi:
-                raise HTTPException(404, 'Место не найдено.')
-            story = (stored_stories(city, [point]).get(point) or stored_stories(city, [point], PREVIOUS_VERSION).get(point) or (0, None))[1] or {}
-            try:
-                _, cached = cached_photos(db, city, point)
-            except sqlite3.OperationalError as error:
-                if 'no such table' not in str(error): raise
-                cached = []
-            story = {**story, 'images': [*cached, *(story.get('images') or [])]}
-            gallery = place_gallery(city, point, story)
-            photo = next(iter(gallery), {})
-            summary = (feed_story(db, city, point) or {}).get('short_text') or (editorial_story(city, point) or {}).get('short_text') or story.get('short_text') or fallback_response(poi, 'unavailable').get('short_text')
-
-            return dict(kind=kind, id=key, title=poi['name'], location=CITIES[city],
-                        city=city, point=point, images=gallery, description=summary or 'Подтверждённое описание пока недоступно.', image=photo.get('url'), source=photo.get('source_url'),
-                        credit=' · '.join(filter(None, (photo.get('author'), photo.get('license')))))
+            return place_card(db, key)
         title, city, description = PLACES[key]
-        photo = {'bund': 'shanghai', 'ukraina': 'moscow'}.get(key, key)
+        photo = 'shanghai' if key == 'bund' else key
     else:
         row = db.execute('SELECT p.city, p.plan, p.options FROM planned_trips p JOIN feed_routes f USING(route_id) WHERE p.route_id=?', (key,)).fetchone()
         if row is None or row['city'] not in CITIES:
@@ -102,15 +181,83 @@ def card(db, kind, key, known_places=None):
 def discover():
     with database() as db:
         routes = db.execute('SELECT route_id FROM feed_routes ORDER BY published_at DESC, route_id LIMIT 60')
-        result = [card(db, 'route', row[0]) for row in routes]
-        keys = dict.fromkeys(published_places(db))
-        for key in [*PLACES, *keys]:
-            try:
-                result.append(card(db, 'place', key, keys))
-            except HTTPException as error:
-                if error.status_code != 404:
-                    raise
-        return result
+        return [card(db, 'route', row[0]) for row in routes]
+
+
+def normalize_search(value):
+    return ' '.join(unicodedata.normalize('NFKC', value).casefold().replace('ё', 'е').split())
+
+
+@lru_cache(maxsize=2)
+def search_names(city):
+    fields = ('name', 'name_ru', 'name_original', 'name_zh', 'name_en')
+    return {key: normalize_search(' '.join(str(raw.get(field) or '') for field in fields)
+                                  + ' ' + ' '.join(str(alias) for alias in raw.get('alternative_names') or []))
+            for key, raw in discover_catalog(city).items()}
+
+
+def practical_info(city, point):
+    raw = city_places(city).get(point)
+    if not raw:
+        return None
+    kind = raw.get('kind')
+    category = raw.get('primary_category') or next(iter(raw.get('categories') or ()), None)
+    food = category == 'cafes' or kind in {'restaurant', 'cafe', 'bar', 'food_court', 'bakery'}
+    labels = {'museums': 'Музеи и выставки', 'history': 'История и архитектура', 'nature': 'Природа и парки',
+              'viewpoints': 'Смотровые площадки', 'unusual': 'Необычные места', 'shopping': 'Шопинг',
+              'entertainment': 'Развлечения', 'cafes': 'Кафе и рестораны'}
+    kinds = {'museum': 'Музей', 'monument': 'Памятник', 'park': 'Парк', 'viewpoint': 'Смотровая площадка'}
+    hours, weekly, approximate_hours = None, None, False
+    if city == 'moscow':
+        from backend.moscow import indexes
+        planning = (indexes()[0].get(point) or {}).get('planning', {})
+        hour_field = planning.get('opening_hours') or {}
+        h = raw.get('opening_hours') or (raw.get('osm_tags') or raw.get('raw_osm_tags') or {}).get('opening_hours') or hour_field.get('value')
+        if isinstance(h, str):
+            hours = h
+        elif isinstance(h, list) and len(h) == 7:
+            weekly = [item if isinstance(item, (list, tuple)) and len(item) >= 2 else None for item in h]
+            approximate_hours = hour_field.get('source_type') != 'source'
+        price_field = planning.get('average_check_rub' if food else 'price_rub') or {}
+        price = price_field.get('value', raw.get('price_rub'))
+        approximate_price = price_field.get('source_type') != 'source'
+    else:
+        opening = raw.get('opening') or {}
+        provenance = raw.get('provenance') or {}
+        if isinstance(opening, dict) and opening.get('open') and opening.get('close'):
+            weekly = [None if number in (opening.get('closed_weekdays') or []) else
+                      [opening['open'], opening['close']] for number in range(1, 8)]
+            approximate_hours = provenance.get('opening') != 'source'
+        price = raw.get('avg_check_cny' if food else 'price_cny')
+        approximate_price = provenance.get('price') != 'source'
+    if type(price) not in (int, float) or not math.isfinite(price) or price < 0:
+        price = None
+    return {'category': kinds.get(kind) or labels.get(category, 'Достопримечательность'),
+            'hours': hours, 'weekly': weekly, 'approximate_hours': approximate_hours,
+            'price': price, 'currency': 'RUB' if city == 'moscow' else 'CNY',
+            'approximate_price': approximate_price, 'food': food}
+
+
+@router.get('/places')
+def places(city: City | None = None, offset: int = Query(default=0, ge=0),
+           limit: int = Query(default=30, ge=1, le=100), q: str = Query(default='', max_length=100)):
+    keys = browse_keys(city)
+    if terms := normalize_search(q).split():
+        keys = [key for key in keys if all(term in search_names(key.partition(':')[0])[key.partition(':')[2]]
+                                           for term in terms)]
+    with database() as db:
+        page = ranked_places(db, keys)[offset:offset + limit]
+    stories = {}
+    for destination in CITIES:
+        points = [key.partition(':')[2] for key in page if key.startswith(destination + ':')]
+        if points:
+            previous = stored_stories(destination, points, PREVIOUS_VERSION)
+            previous.update({key: item for key, item in stored_stories(destination, points).items() if item[1]})
+            stories[destination] = previous
+    with database() as db:
+        items = [place_card(db, key, stories[key.partition(':')[0]]) for key in page]
+    next_offset = offset + len(page)
+    return {'items': items, 'total': len(keys), 'next_offset': next_offset if next_offset < len(keys) else None}
 
 
 @router.get('/favorites')
@@ -119,19 +266,33 @@ def favorites(user=Depends(current_user)):
         rows = db.execute("""SELECT kind,item_id FROM feed_favorites WHERE owner_id=?
             AND (kind='place' OR EXISTS (SELECT 1 FROM feed_routes WHERE route_id=item_id))
             ORDER BY rowid DESC""", (user['id'],))
-        keys = set(published_places(db))
-        items = [card(db, row[0], row[1], keys) for row in rows
-                 if row[0] == 'route' or row[1] in PLACES or row[1] in keys]
-        for item in items:
-            if item['kind'] == 'place' and item['id'] in PLANNING_POINTS:
-                item['point'] = PLANNING_POINTS[item['id']]
+        items = []
+        for kind, key in rows:
+            try:
+                item = card(db, kind, key)
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                continue
+            if kind == 'place' and key in PLANNING_POINTS:
+                item['point'] = PLANNING_POINTS[key]
+            items.append(item)
         return items
+
+
+@router.post('/place-content/{key:path}', status_code=202, dependencies=[Depends(same_origin)])
+def place_content(key: str, user=Depends(current_user)):
+    city, point = place_identity(key)
+    queue_guide(city, {'days': [{'events': [{'type': 'visit', 'poi_id': point}]}]})
+    return {'status': 'accepted'}
 
 
 @router.get('/item/{kind}/{key:path}')
 def detail(kind: Literal['route', 'place'], key: str):
     with database() as db:
         item = card(db, kind, key)
+        if kind == 'place':
+            item['practical'] = practical_info(item['city'], item.get('point') or PLANNING_POINTS.get(key))
         if kind == 'route':
             plan = json.loads(db.execute('SELECT plan FROM planned_trips WHERE route_id=?', (key,)).fetchone()[0])
             from backend.shanghai import catalog
