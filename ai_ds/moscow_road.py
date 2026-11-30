@@ -7,8 +7,10 @@ import json
 from math import ceil, isfinite
 import os
 from pathlib import Path
+import re
 from time import monotonic
 from urllib.error import HTTPError
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 
 from ai_ds.moscow_transit import _distance, build_graph, build_matrix
@@ -17,6 +19,10 @@ from ai_ds.moscow_transit import _distance, build_graph, build_matrix
 MAX_SNAP_METERS = 180
 MAX_ENTRANCE_SNAP_METERS = 40
 MAX_RESPONSE_BYTES = 512 * 1024
+TABLE_SIDE = 40
+TABLE_TIMEOUT_SECONDS = 4
+LEGACY_PLANNING_PAIR_LIMIT = 32
+GEOMETRY_TIMEOUT_SECONDS = 2
 STATION_SEARCH_METERS = 1000
 MAX_STATION_ENTRANCES = 3
 PLATFORM_ACCESS_ESTIMATE_SECONDS = 120
@@ -140,24 +146,25 @@ def routed_station_access(pois, entrances, graph, endpoint, window, *, avoid_tra
         for poi in pois:
             location = coordinates(poi)
             origin = location['lat'], location['lon']
+            nearby = []
+            for position, source_id in by_entrance:
+                distance = _distance(location, {'lat': position[0], 'lon': position[1]})
+                if distance <= STATION_SEARCH_METERS:
+                    nearby.append((distance, position, source_id))
+            nearby.sort()
             for direction in ('enter', 'exit'):
                 reachable = board if direction == 'enter' else alight
-                nearby = [
-                    (_distance(location, {'lat': position[0], 'lon': position[1]}), position, source_id)
-                    for (position, source_id), directions in by_entrance.items() if directions[direction]
-                ]
-                nearby.sort()
-                selected = set(nearby[:MAX_STATION_ENTRANCES])
+                directional = [entry for entry in nearby if by_entrance[entry[1], entry[2]][direction]]
+                selected = set(directional[:MAX_STATION_ENTRANCES])
                 for kind in require_transit:
-                    chosen = next((entry for entry in nearby if any(
+                    chosen = next((entry for entry in directional if any(
                         kind in reachable[stop] for stop in by_entrance[entry[1], entry[2]][direction]
                     )), None)
                     if chosen is not None:
                         selected.add(chosen)
                 for distance, position, source_id in sorted(selected):
-                    if distance <= STATION_SEARCH_METERS:
-                        start, end = (origin, position) if direction == 'enter' else (position, origin)
-                        yield poi['id'], position, source_id, direction, start, end
+                    start, end = (origin, position) if direction == 'enter' else (position, origin)
+                    yield poi['id'], position, source_id, direction, start, end
 
     def resolve(request):
         poi_id, position, source_id, direction, start, end = request
@@ -251,11 +258,130 @@ def _cached_road_pair(endpoint, origin, target, cache_window, radii):
 road_pair.cache_clear = _cached_road_pair.cache_clear
 
 
-def travel_matrix(pois, mode, *, avoid_transit=(), require_transit=(), allow_walking=True, pair_cache=None,
-                  only_pairs=None):
+def _provider_endpoint(mode):
     profile, port = {'car': ('CAR', 5002), 'walking': ('FOOT', 5001),
                      'public_transit': ('FOOT', 5001)}[mode]
-    endpoint = os.environ.get(f'MOSCOW_OSRM_{profile}', f'http://127.0.0.1:{port}/route/v1/driving')
+    return os.environ.get(f'MOSCOW_OSRM_{profile}', f'http://127.0.0.1:{port}/route/v1/driving')
+
+
+def _table_endpoint(endpoint):
+    parts = urlsplit(endpoint)
+    path = re.sub(r'/route/v1/([^/]+)/?$', r'/table/v1/\1', parts.path)
+    return urlunsplit(parts._replace(path=path)) if path != parts.path and not parts.query and not parts.fragment else None
+
+
+def _location(poi):
+    point = coordinates(poi)
+    return point['lat'], point['lon']
+
+
+class _TableUnsupported(ValueError):
+    pass
+
+
+def _table_query(endpoint, origins, targets, deadline):
+    locations = list(dict.fromkeys([*origins, *targets]))
+    if len(locations) == 1:
+        locations.append(locations[0])
+    index = {location: i for i, location in enumerate(locations)}
+    points = ';'.join(f'{lon},{lat}' for lat, lon in locations)
+    source_ids = ';'.join(str(index[point]) for point in origins)
+    destination_ids = ';'.join(str(index[point]) for point in targets)
+    radii = ';'.join([str(MAX_SNAP_METERS)] * len(locations))
+    url = (f'{endpoint}/{points}?sources={source_ids}&destinations={destination_ids}'
+           f'&annotations=duration,distance&radiuses={radii}')
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError('OSRM planning table time limit exceeded')
+    try:
+        with urlopen(url, timeout=min(3, remaining)) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        with error:
+            if error.code in (404, 405):
+                raise _TableUnsupported from error
+            if error.code != 400:
+                raise
+            raw = error.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise _TableUnsupported
+    try:
+        result = json.loads(raw)
+        code = result['code']
+        if code == 'NoSegment':
+            # OSRM names the unsnappable point by its index in the request.
+            found = re.search(r'coordinate\s+(\d+)', result.get('message', ''))
+            if found and int(found[1]) < len(locations):
+                missing = locations[int(found[1])]
+                remaining_origins = [p for p in origins if p != missing]
+                remaining_targets = [p for p in targets if p != missing]
+                available = (_table_query(endpoint, remaining_origins, remaining_targets, deadline)
+                             if remaining_origins and remaining_targets else {})
+                return {(a, b): available.get((a, b), missing_pair('unknown'))
+                        for a in origins for b in targets}
+            raise _TableUnsupported
+        if code == 'NoTable':
+            return {(a, b): missing_pair('unreachable') for a in origins for b in targets}
+        if code != 'Ok' or result.get('fallback_speed_cells'):
+            raise _TableUnsupported
+        durations, distances = result['durations'], result['distances']
+        sources, destinations = result['sources'], result['destinations']
+        if (len(sources) != len(origins) or len(destinations) != len(targets)
+                or len(durations) != len(origins) or len(distances) != len(origins)
+                or any(len(row) != len(targets) for row in [*durations, *distances])):
+            raise _TableUnsupported
+        origin_snaps = [nonnegative(point['distance']) and point['distance'] <= MAX_SNAP_METERS for point in sources]
+        target_snaps = [nonnegative(point['distance']) and point['distance'] <= MAX_SNAP_METERS for point in destinations]
+        rows = {}
+        for i, origin in enumerate(origins):
+            for j, target in enumerate(targets):
+                duration, distance = durations[i][j], distances[i][j]
+                if not origin_snaps[i] or not target_snaps[j]:
+                    data = missing_pair('unknown')
+                elif duration is None:
+                    data = missing_pair('unreachable')
+                elif nonnegative(duration) and nonnegative(distance):
+                    data = dict(status='known', duration_seconds=ceil(duration) + 90,
+                                distance_meters=round(distance), basis='routing_provider', source_id='moscow-osrm')
+                else:
+                    data = missing_pair('unknown')
+                rows[origin, target] = data
+        return rows
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError) as error:
+        raise _TableUnsupported from error
+
+
+def _road_tables(endpoint, rows):
+    deadline = monotonic() + TABLE_TIMEOUT_SECONDS
+    points = {poi['id']: _location(poi) for row in rows for poi in row}
+    groups = {point: i // TABLE_SIDE for i, point in enumerate(dict.fromkeys(points.values()))}
+    blocks = {}
+    for first, last in rows:
+        a, b = points[first['id']], points[last['id']]
+        blocks.setdefault((groups[a], groups[b]), []).append((a, b))
+
+    def query(block):
+        origins = list(dict.fromkeys(a for a, _ in block))
+        targets = list(dict.fromkeys(b for _, b in block))
+        try:
+            return _table_query(endpoint, origins, targets, deadline)
+        except OSError:
+            return None
+
+    blocks = list(blocks.values())
+    output = query(blocks[0])
+    if output is None:
+        return None
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for table in executor.map(query, blocks[1:]):
+            if table is not None:
+                output.update(table)
+    return output
+
+
+def travel_matrix(pois, mode, *, avoid_transit=(), require_transit=(), allow_walking=True, pair_cache=None,
+                  only_pairs=None, planning_only=False):
+    endpoint = _provider_endpoint(mode)
     rows = [(a, b) for a in pois for b in pois if a['id'] != b['id'] and
             (only_pairs is None or (a['id'], b['id']) in only_pairs)]
     keys = [(a['id'], b['id']) for a, b in rows]
@@ -265,10 +391,11 @@ def travel_matrix(pois, mode, *, avoid_transit=(), require_transit=(), allow_wal
     window = int(monotonic() // 300)
     first = None
     rail = {}
+    table = None
+    table_endpoint = _table_endpoint(endpoint) if planning_only and endpoint else None
 
     def provider(row):
-        start, end = map(coordinates, row)
-        return road_pair(endpoint, (start['lat'], start['lon']), (end['lat'], end['lon']), window)
+        return road_pair(endpoint, _location(row[0]), _location(row[1]), window)
 
     def pair(row, data=None):
         a, b = row
@@ -289,15 +416,26 @@ def travel_matrix(pois, mode, *, avoid_transit=(), require_transit=(), allow_wal
             result['required_transit_alternative'] = alternative
         return result
 
-    if endpoint and rows:
+    if table_endpoint and rows and (mode != 'public_transit' or allow_walking):
+        try:
+            table = _road_tables(table_endpoint, rows)
+        except _TableUnsupported:
+            table_endpoint = None
+        except OSError:
+            table = None
+    wants_rail_only = mode == 'public_transit' and not allow_walking
+    legacy_allowed = not planning_only or len(rows) <= LEGACY_PLANNING_PAIR_LIMIT
+    if endpoint and rows and (table_endpoint is None and legacy_allowed or wants_rail_only):
         # При недоступном локальном сервере не запускаем серию одинаковых тайм-аутов.
         first = provider(rows[0])
     if mode == 'public_transit' and rows:
-        rail = rail_pairs(pois, endpoint if first is not None else None, window,
+        rail = rail_pairs(pois, endpoint if first is not None or table is not None else None, window,
                           avoid_transit=avoid_transit, require_transit=require_transit,
                           only_pairs={(a['id'], b['id']) for a, b in rows})
     if endpoint and rows and (mode != 'public_transit' or allow_walking):
-        if first is not None:
+        if table is not None:
+            pairs = [pair(row, table.get((_location(row[0]), _location(row[1])))) for row in rows]
+        elif first is not None:
             with ThreadPoolExecutor(max_workers=8) as executor:
                 pairs = [pair(rows[0], first), *map(pair, rows[1:], executor.map(provider, rows[1:]))]
         else:
@@ -311,3 +449,32 @@ def travel_matrix(pois, mode, *, avoid_transit=(), require_transit=(), allow_wal
              else 'geometric_estimate')
     return dict(mode=mode, basis=basis, source_id='moscow-directional-matrix',
                 retrieved_at=now, pairs=pairs)
+
+
+def hydrate_road_geometry(plan, places):
+    """Fetch polylines only for road legs used in the final timetable."""
+    modes = {'walk': 'walking', 'taxi': 'car'}
+    legs = [leg for day in plan.get('days', []) for leg in day.get('legs', [])
+            if leg.get('mode') in modes and leg.get('source_id') == 'moscow-osrm'
+            and leg.get('status') == 'known' and not leg.get('geometry')
+            and leg.get('from_poi_id') in places and leg.get('to_poi_id') in places]
+    if not legs:
+        return
+    window = int(monotonic() // 300)
+
+    deadline = monotonic() + GEOMETRY_TIMEOUT_SECONDS
+
+    def geometry(leg):
+        if monotonic() >= deadline:
+            return None
+        mode = modes[leg['mode']]
+        origin = _location(places[leg['from_poi_id']])
+        target = _location(places[leg['to_poi_id']])
+        endpoint = _provider_endpoint(mode)
+        result = road_pair(endpoint, origin, target, window) if endpoint else None
+        return result.get('geometry') if result and result['status'] == 'known' else None
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        for leg, line in zip(legs, executor.map(geometry, legs)):
+            if line:
+                leg['geometry'] = line

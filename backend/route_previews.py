@@ -63,7 +63,8 @@ def preview_owned(preview_id, user_id, request):
 
 
 def public_route(route, user):
-    return {**deepcopy(route), 'owner_context': str(user['id'])}
+    from backend.guide import route_guide_briefs
+    return {**deepcopy(route), 'guide_briefs': route_guide_briefs(route['city'], route['plan']), 'owner_context': str(user['id'])}
 
 
 def _put_preview(route, form, user, request, source=None):
@@ -197,7 +198,10 @@ def generate_preview(data: PreviewBuild, request: Request, user: dict = Depends(
     route = {'city': preferences.city, 'version': 1, 'poi_snapshot_id': snapshot,
              'preferences': preferences.model_dump(mode='json'), 'options': options, 'plan': plan,
              'created_at': now, 'updated_at': now}
-    return _put_preview(route, form, user, request, source)
+    result = _put_preview(route, form, user, request, source)
+    from backend.mai_guide import queue_guide
+    queue_guide(route['city'], plan)
+    return result
 
 
 @router.get('/api/route-previews/{preview_id}')
@@ -333,6 +337,9 @@ def apply_preview_change(preview_id, user, request, version, plan, options):
         route['form_preferences'] = merge_form_windows(route['form_preferences'], options)
         route.update(plan=deepcopy(plan), options={**deepcopy(options), 'conversation': history,
                      '_fullstack_preferences': route['form_preferences']}, version=version + 1, updated_at=int(timestamp()))
+        city = route['city']
+    from backend.mai_guide import queue_guide
+    queue_guide(city, plan)
 
 
 def append_preview_conversation(preview_id, owner_id, request, version, body, message):

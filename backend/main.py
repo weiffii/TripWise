@@ -13,8 +13,13 @@ from backend.catalog import router as catalog_router
 from backend.trips import router as trips_router
 from backend.route_previews import router as preview_router
 from backend.route_geometry import router as geometry_router
+from backend.navigation import router as navigation_router
 from backend.drafts import init_drafts, router as drafts_router
+from backend.guide import init_guide, router as guide_router
 from backend.shanghai import init_routes, router as shanghai_router
+
+from backend.mai_guide import init_mai_guide, queue_published_guides, router as mai_guide_router
+from backend.feed import init_feed, router as feed_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
@@ -24,6 +29,10 @@ async def lifespan(app):
     init_database()
     init_drafts()
     init_routes()
+    init_guide()
+    init_mai_guide()
+    init_feed()
+    queue_published_guides()
     yield
 
 
@@ -35,18 +44,22 @@ app = FastAPI(
 )
 
 app.include_router(router)
+app.include_router(feed_router)
+app.include_router(mai_guide_router)
 app.include_router(drafts_router)
 app.include_router(shanghai_router)
 app.include_router(catalog_router)
 app.include_router(trips_router)
 app.include_router(preview_router)
 app.include_router(geometry_router)
+app.include_router(navigation_router)
+app.include_router(guide_router)
 
 
 @app.middleware("http")
 async def private_responses(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/api/auth/", "/api/trip-draft", "/api/planned-trips", "/api/route-previews", "/api/trips")) or request.url.path in {"/trips", "/trip/new", "/trip/shanghai", "/trip/result"}:
+    if request.url.path.startswith(("/api/auth/", "/api/trip-draft", "/api/planned-trips", "/api/route-previews", "/api/trips", "/api/guide/", "/api/mai-guide/")) or request.url.path in {"/trips", "/trip/new", "/trip/shanghai", "/trip/result"}:
         response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -54,6 +67,12 @@ async def private_responses(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, error: RequestValidationError):
+    if request.url.path.startswith('/api/guide/'):
+        return JSONResponse(status_code=422, content={'detail': 'Проверьте город и выбранные достопримечательности.'})
+    if request.url.path == '/api/auth/profile':
+        return JSONResponse(status_code=422, content={'detail': 'Имя должно быть строкой до 80 символов без управляющих символов.'}, headers={'Cache-Control': 'no-store'})
+    if request.url.path.endswith('/navigate'):
+        return JSONResponse(status_code=422, content={'detail': 'Проверьте начальные координаты, день, переход и версию маршрута.'}, headers={'Cache-Control': 'no-store'})
     if request.url.path.startswith(('/api/planned-trips', '/api/route-previews')):
         return JSONResponse(status_code=422, content={'detail': 'Проверьте параметры пилотной поездки: город, даты, интересы, группу, время и бюджет.'})
     # Стандартные ошибки могут содержать input с паролем. Возвращаем только текст.
@@ -81,6 +100,8 @@ def questionnaire_page(request: Request):
 
 @app.get('/trip/result', include_in_schema=False)
 def result_page(request: Request):
+    if request.query_params.get('published'):
+        return FileResponse(PROJECT_ROOT / 'backend' / 'pages' / 'result.html', headers={'Cache-Control': 'no-store'})
     return protected_page(request, 'result.html')
 
 

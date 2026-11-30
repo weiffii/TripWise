@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 from ai_ds.moscow_catalog import load_moscow_v7
-from ai_ds.moscow_road import PILOT_RAIL_CONFIG, rail_pairs, road_pair, travel_matrix
+from ai_ds.moscow_road import PILOT_RAIL_CONFIG, hydrate_road_geometry, rail_pairs, road_pair, travel_matrix
 from ai_ds.moscow_transit import build_graph
 
 
@@ -65,6 +66,81 @@ class MoscowRoadTests(unittest.TestCase):
         self.assertEqual(offline['basis'], 'geometric_estimate')
         self.assertEqual(restored['basis'], 'routing_provider')
         self.assertTrue(request.call_args_list[1].args[0].startswith('http://127.0.0.1:5001/route/'))
+
+    def test_provider_batches_planning_and_loads_geometry_only_for_selected_leg(self):
+        places = [{'id': str(i), 'coordinates': {'latitude': 55.75, 'longitude': 37.6 + i * .001}}
+                  for i in range(65)]
+        counts = {'table': 0, 'route': 0}
+
+        def respond(url, *, timeout):
+            parts = urlsplit(url)
+            points = [list(map(float, item.split(','))) for item in parts.path.rsplit('/', 1)[-1].split(';')]
+            if '/route/' in parts.path:
+                counts['route'] += 1
+                body = {'code': 'Ok', 'routes': [{'duration': 261, 'distance': 1000,
+                        'geometry': {'type': 'LineString', 'coordinates': points}}],
+                        'waypoints': [{'distance': 5}, {'distance': 5}]}
+            else:
+                counts['table'] += 1
+                self.assertLessEqual(len(points), 80)
+                query = parse_qs(parts.query)
+                sources, targets = (([int(i) for i in query[key][0].split(';')])
+                                    for key in ('sources', 'destinations'))
+                self.assertEqual(query['annotations'], ['duration,distance'])
+                self.assertEqual(len(query['radiuses'][0].split(';')), len(points))
+                body = {
+                    'code': 'Ok',
+                    'sources': [{'distance': 5}] * len(sources),
+                    'destinations': [{'distance': 5}] * len(targets),
+                    'durations': [[261 if points[a] < points[b] else 265 for b in targets] for a in sources],
+                    'distances': [[1000] * len(targets) for a in sources],
+                }
+            return io.BytesIO(json.dumps(body).encode())
+
+        with (patch.dict('os.environ', {'MOSCOW_OSRM_FOOT': 'http://example.test/route/v1/driving'}),
+              patch('ai_ds.moscow_road.urlopen', side_effect=respond)):
+            rows = travel_matrix(places, 'walking', planning_only=True)['pairs']
+            self.assertEqual(counts, {'table': 4, 'route': 0})
+            self.assertEqual(len(rows), 65 * 64)
+            forward, reverse = rows[0], rows[64]
+            self.assertEqual(forward['duration_seconds'], 351)
+            self.assertEqual(reverse['duration_seconds'], 355)
+            self.assertEqual(forward['distance_meters'], 1000)
+            self.assertNotIn('geometry', forward)
+            selected = {**forward, 'mode': 'walk'}
+            plan = {'days': [{'legs': [selected]}]}
+            hydrate_road_geometry(plan, {poi['id']: poi for poi in places})
+        self.assertEqual(counts, {'table': 4, 'route': 1})
+        self.assertEqual(selected['geometry']['type'], 'LineString')
+        self.assertEqual(selected['duration_seconds'], 351)
+
+    def test_unsupported_table_does_not_restart_large_plan_with_thousands_of_requests(self):
+        places = [{'id': str(i), 'coordinates': {'latitude': 55.75, 'longitude': 37.6 + i / 10000}}
+                  for i in range(40)]
+        response = io.BytesIO(json.dumps({'code': 'NotImplemented'}).encode())
+        with (patch.dict('os.environ', {'MOSCOW_OSRM_FOOT': 'http://example.test/route/v1/driving'}),
+              patch('ai_ds.moscow_road.urlopen', return_value=response) as provider,
+              patch('ai_ds.moscow_road.road_pair') as routes):
+            matrix = travel_matrix(places, 'walking', planning_only=True)
+        provider.assert_called_once()
+        routes.assert_not_called()
+        self.assertEqual(len(matrix['pairs']), 40 * 39)
+        self.assertTrue(all(row['basis'] == 'geometric_estimate' for row in matrix['pairs']))
+
+    def test_table_skips_only_unsnappable_point_and_retains_unreachable_status(self):
+        places = [*self.pois, {'id': 'c', 'coordinates': {'latitude': 55.75, 'longitude': 37.7}}]
+        no_segment = HTTPError('http://example.test', 400, 'NoSegment', None, io.BytesIO(
+            b'{"code":"NoSegment","message":"Could not find a matching segment for coordinate 2"}'
+        ))
+        remaining = {'code': 'Ok', 'durations': [[None, 0], [0, 300]], 'distances': [[None, 0], [0, 900]],
+                     'sources': [{'distance': 1}] * 2, 'destinations': [{'distance': 1}] * 2}
+        with (patch.dict('os.environ', {'MOSCOW_OSRM_FOOT': 'http://example.test/route/v1/driving'}),
+              patch('ai_ds.moscow_road.urlopen', side_effect=[no_segment, io.BytesIO(json.dumps(remaining).encode())])):
+            pairs = travel_matrix(places, 'walking', planning_only=True)['pairs']
+        status = {(row['from_poi_id'], row['to_poi_id']): row['status'] for row in pairs}
+        self.assertEqual(status['a', 'b'], 'unreachable')
+        self.assertEqual(status['b', 'a'], 'known')
+        self.assertTrue(all(value == 'unknown' for pair, value in status.items() if 'c' in pair))
 
     def test_rail_access_obeys_entrance_directions_and_preserves_geometry(self):
         nodes = {1: {'type': 'node', 'id': 1, 'lat': 55.752, 'lon': 37.621},

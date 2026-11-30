@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ai_ds.moscow_road import travel_matrix
-from ai_ds.moscow_transit import build_graph, build_matrix, route_between
+from ai_ds.moscow_transit import _routes_from, build_graph, build_matrix, route_between
 from scripts.build_moscow_rail_snapshot import build_approach, build_snapshot, build_station_entrances, route_way_segments
 
 
@@ -26,7 +26,7 @@ class MoscowRailGraphTests(TestCase):
         elements = [node(1), node(2), relation(100, '1', (1, 2))]
         graph = build_graph({'elements': elements}, {'metro': {'meters_per_second': 12, 'wait_seconds': 90}})
         approaches = {'A': {'enter': {'1': 20}}, 'B': {'enter': {'1': 20}}, 'C': {'exit': {'2': 30}}}
-        with patch('ai_ds.moscow_transit.route_between', wraps=route_between) as search:
+        with patch('ai_ds.moscow_transit._routes_from', wraps=_routes_from) as search:
             matrix = build_matrix(graph, approaches, approaches, require_transit=('metro',),
                                   only_pairs={('A', 'C'), ('B', 'C')})
         search.assert_called_once()
@@ -38,6 +38,18 @@ class MoscowRailGraphTests(TestCase):
         self.assertEqual(second['transport_steps'], expected_steps)
         avoided = build_matrix(graph, approaches, approaches, avoid_transit=('metro',), only_pairs={('A', 'C')})
         self.assertEqual(avoided['pairs'][0]['status'], 'unknown')
+
+    def test_matrix_searches_once_per_origin_for_distinct_destinations(self):
+        elements = [node(1), node(2), node(3), relation(100, '1', (1, 2, 3))]
+        graph = build_graph({'elements': elements}, {'metro': {'meters_per_second': 12, 'wait_seconds': 90}})
+        approaches = {'A': {'enter': {'1': 20}}, 'B': {'exit': {'2': 30}}, 'C': {'exit': {'3': 60}}}
+        with patch('ai_ds.moscow_transit._routes_from', wraps=_routes_from) as search:
+            matrix = build_matrix(graph, approaches, approaches, only_pairs={('A', 'B'), ('A', 'C')})
+        search.assert_called_once()
+        for pair, stop, seconds in zip(matrix['pairs'], (2, 3), (30, 60)):
+            expected_time, expected_steps = route_between(graph, {1: 20}, {stop: seconds})
+            self.assertEqual(pair['duration_seconds'], expected_time)
+            self.assertEqual(pair['transport_steps'], expected_steps)
 
     def test_real_metro_and_d2_topology_with_documented_transfers(self):
         snapshot = json.loads((SOURCES / 'moscow-rail-osm.json').read_text(encoding='utf8'))

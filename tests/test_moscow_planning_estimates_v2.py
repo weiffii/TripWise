@@ -12,7 +12,7 @@ class MoscowPlanningEstimatesV2(unittest.TestCase):
     def test_repeated_runs_are_identical(self):
         row = self.row('Кофейня Парк')
         self.assertEqual(planning_fields(row), planning_fields(row))
-        self.assertIn('v3', MODEL_VERSION)
+        self.assertIn('v4', MODEL_VERSION)
 
     def test_cafe_types_have_distinct_prices(self):
         coffees = planning_fields(self.row('Кофейня'))
