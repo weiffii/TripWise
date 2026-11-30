@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Новая поездка — TripWise</title>
     <script src="/theme.js?v=20261122-unified2"></script>
-    <link rel="stylesheet" href="/styles.css?v=20261122-steps1">
+    <link rel="stylesheet" href="/styles.css?v=20261130-questionnaire-favorites">
     <link rel="stylesheet" href="/trip-calendar.css?v=20261124-compact2">
     <script src="/destination-visuals.js?v=20261122-editor1" defer></script>
-    <script src="/questionnaire.js?v=20261124-walk-hours2" defer></script>
+    <script src="/questionnaire.js?v=20261130-favorites" defer></script>
     <script src="/trip-calendar.js?v=20261124-compact2" defer></script>
   </head>
   <body class="questionnaire-page">
@@ -125,9 +125,15 @@
             <section class="form-section" data-step="Обязательные места" aria-labelledby="places-title" hidden><div class="section-art"><img src="/assets/card-places.svg" alt="" loading="lazy"><div><p class="eyebrow">ОБЯЗАТЕЛЬНЫЕ МЕСТА</p><p>Сохраните место для того самого места.</p></div></div>
               <span class="section-number">05 / ОБЯЗАТЕЛЬНЫЕ МЕСТА</span>
               <h2 id="places-title">Есть что-то особенное?</h2>
+              <section id="favorite-places" class="questionnaire-favorites" aria-labelledby="favorites-title" hidden>
+                <h3 id="favorites-title">Избранные места</h3>
+                <p id="favorites-status" class="field-hint" role="status"></p>
+                <button id="favorites-retry" type="button" class="outline-button" hidden>Загрузить ещё раз</button>
+                <ul id="favorites-cards" class="questionnaire-favorite-cards"></ul>
+              </section>
               <label for="required-search">Найти достопримечательность</label>
               <input id="required-search" type="search" placeholder="Введите название места" aria-describedby="places-note">
-              <p id="places-note" class="field-hint">Можно выбрать несколько мест.</p><p id="places-load-status" class="field-hint" role="status"></p><p id="poi-count" class="field-hint"></p><div id="selected-places" class="selected-places" aria-label="Выбранные места"></div><div id="poi-options" class="poi-options"></div><p id="poi-empty" class="field-hint" hidden>Места не найдены. Попробуйте другое название.</p>
+              <p id="places-note" class="field-hint">Можно выбрать до 20 мест.</p><p id="places-load-status" class="field-hint" role="status"></p><p id="poi-count" class="field-hint"></p><div id="selected-places" class="selected-places" aria-label="Выбранные места"></div><div id="poi-options" class="poi-options"></div><p id="poi-empty" class="field-hint" hidden>Места не найдены. Попробуйте другое название.</p>
             </section>
             <div class="questionnaire-step-actions">
               <button id="questionnaire-back" class="outline-button" type="button" hidden>← Назад</button>

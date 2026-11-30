@@ -56,6 +56,7 @@ _CATEGORY_TYPES = {
     'unusual': {'Q41176', 'Q4989906', 'Q12280', 'Q276173', 'Q12518'},
 }
 _LARGE_CATEGORIES = {'nature', 'entertainment'}
+_CITY_ENTITIES = {'moscow': 'Q649', 'shanghai': 'Q8686'}
 _NON_PLACE_TYPES = {'Q4167410', 'Q13406463', 'Q5', 'Q34770', 'Q11424', 'Q16521'}
 _COMMERCIAL_OR_TRANSPORT_TYPES = {
     'Q11707', 'Q30022', 'Q11315', 'Q330284', 'Q133215', 'Q194195', 'Q27686',
@@ -241,7 +242,7 @@ def _site_title(entity):
     return title
 
 
-def _match(entity, names, coords, category, *, source=False):
+def _match(entity, names, coords, category, *, source=False, city=None):
     title, qid = _site_title(entity), entity.get('id')
     if not isinstance(qid, str) or not _QID.fullmatch(qid):
         return None
@@ -276,8 +277,14 @@ def _match(entity, names, coords, category, *, source=False):
             'http://www.wikidata.org/entity/Q2', 'https://www.wikidata.org/entity/Q2'
         }
     ]
-    if not coords or not any(locations):
+    if not coords:
         return None
+    if not any(locations):
+        # This exception is only for an existing catalog ID, corroborated by
+        # the exact place name, type and Wikidata's administrative location.
+        city_id = _CITY_ENTITIES.get(city)
+        administrative = {v.get('id') for v in _claim_values(entity, 'P131') if isinstance(v, dict)}
+        return (True, 0) if source and exact and city_id and city_id in administrative else None
     distance = min(_distance(coords, location) for location in locations if location)
     if distance > (1200 if category in _LARGE_CATEGORIES else 650):
         return None
@@ -323,7 +330,7 @@ def _identify(poi):
     source_id = poi.get('wikidata_id')
     if isinstance(source_id, str) and _QID.fullmatch(source_id):
         for entity in _entity_map([source_id]):
-            if entity.get('id') == source_id and _match(entity, names, pos, category, source=True):
+            if entity.get('id') == source_id and _match(entity, names, pos, category, source=True, city=poi.get('city')):
                 return entity, 'catalog_wikidata'
     candidates = list(dict.fromkeys(_search_names(list(names.values())[:3])))
     if not candidates:

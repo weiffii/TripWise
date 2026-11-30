@@ -2,11 +2,14 @@
 import json
 import re
 import sqlite3
+import wave
+from io import BytesIO
 from hashlib import sha256
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
 import os
 from subprocess import TimeoutExpired
+from time import monotonic
 
 from backend.mai_http import request_mai
 from backend.guide_text import expand_names
@@ -17,7 +20,8 @@ from pydantic import BaseModel, Field
 from backend.accounts import current_user, same_origin, database
 from backend.guide import City, point_guide, point_photos
 
-router = APIRouter(prefix='/api/mai-guide', dependencies=[Depends(current_user), Depends(same_origin)])
+router = APIRouter(prefix='/api/mai-guide', dependencies=[Depends(current_user)])
+POST_DEPENDENCIES = [Depends(same_origin)]
 
 
 def configured(name):
@@ -28,19 +32,47 @@ def configured(name):
     return value
 
 
-def call(path, payload):
+class MAIRequestError(HTTPException):
+    def __init__(self, upstream_status=None, *, input_too_long=False):
+        self.upstream_status = upstream_status
+        self.input_too_long = input_too_long
+        detail = (f'API МАИ отклонил запрос (HTTP {upstream_status}).' if upstream_status
+                  else 'Не удалось связаться с API МАИ. Повторите позже.')
+        super().__init__(502, detail)
+
+
+def provider_length_error(status, data):
+    if status not in {400, 422} or len(data) > 65536:
+        return False
+    try:
+        error = json.loads(data)['error']
+        if not isinstance(error, dict):
+            return False
+        if error.get('param') not in (None, 'input'):
+            return False
+        code = str(error.get('code', '')).lower()
+        message = str(error.get('message', '')).lower()
+        return code in {'string_too_long', 'input_too_long', 'input_length_exceeded'} or (
+            ('input' in message or 'text' in message) and
+            any(hint in message for hint in ('too long', 'maximum length', 'max length', 'character limit')))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def call(path, payload, *, timeout=35):
     token = configured('TRIPWISE_MAI_API_KEY')
     try:
-        status, data = request_mai(path, token, payload)
+        status, data = request_mai(path, token, payload, timeout=timeout)
     except (OSError, ValueError, TimeoutExpired):
-        raise HTTPException(502, 'Не удалось связаться с API МАИ. Повторите позже.') from None
+        raise MAIRequestError() from None
     if status != 200:
-        raise HTTPException(502, f'API МАИ отклонил запрос (HTTP {status}).')
+        raise MAIRequestError(status, input_too_long=provider_length_error(status, data))
     return data
 
 
 CACHE_REVISION = 'history-5'
 CACHE_LOCKS = [Lock() for _ in range(64)]
+MAX_AUDIO_BYTES = 12_000_000
 
 
 def init_mai_guide():
@@ -54,12 +86,31 @@ def init_mai_guide():
         )""")
 
 
-@router.post('/{city}/{poi_id}/story')
+def local_story(reference, generation_status):
+    confidence = (reference.get('match') or {}).get('confidence')
+    short = reference.get('short_text')
+    full = reference.get('full_text')
+    return {'short_text': short, 'full_text': full, 'facts': reference.get('facts', []),
+            'sources': reference.get('sources', []), 'image': reference.get('image'),
+            'images': reference.get('images', []), 'coverage': reference.get('coverage'),
+            'generation_status': ('catalog' if confidence == 'catalog' else generation_status)
+            if short or full else 'unavailable'}
+
+
+@router.post('/{city}/{poi_id}/story', dependencies=POST_DEPENDENCIES)
 def story(city: City, poi_id: str):
-    model = configured('TRIPWISE_MAI_DEEPSEEK_MODEL')
-    reference = point_guide(city, poi_id)
-    if (reference.get('match') or {}).get('confidence') == 'catalog' or not reference.get('match') or not reference.get('sources') or not reference.get('full_text'):
-        raise HTTPException(422, 'Пока нет подтверждённых источников для рассказа об этом месте.')
+    return story_from_reference(city, poi_id, point_guide(city, poi_id, quick=True))
+
+
+def story_from_reference(city, poi_id, reference):
+    if ((reference.get('match') or {}).get('confidence') == 'catalog' or not reference.get('match')
+            or not reference.get('sources') or not reference.get('full_text')):
+        return local_story(reference, 'source')
+    try:
+        model = configured('TRIPWISE_MAI_DEEPSEEK_MODEL')
+        configured('TRIPWISE_MAI_API_KEY')
+    except HTTPException:
+        return local_story(reference, 'source')
     evidence = {key: reference[key] for key in ('name', 'full_text', 'facts', 'sources')}
     cache_key = sha256(json.dumps([CACHE_REVISION, model, city, poi_id, evidence],
                                   ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -69,14 +120,20 @@ def story(city: City, poi_id: str):
         if row:
             result = json.loads(row[0])
         else:
-            result = generate_story(model, evidence, reference)
+            try:
+                result = generate_story(model, evidence, reference)
+            except HTTPException as error:
+                if error.status_code in {422, 502, 503}:
+                    return local_story(reference, 'source' if error.status_code == 422 else 'temporarily_unavailable')
+                raise
             with database() as db:
                 db.execute('INSERT OR IGNORE INTO mai_guide_stories VALUES (?,?)',
                            (cache_key, json.dumps(result, ensure_ascii=False)))
         with database() as db:
             db.execute('INSERT OR REPLACE INTO mai_feed_stories VALUES (?,?,?,?)',
                        (city, poi_id, CACHE_REVISION, json.dumps(result, ensure_ascii=False)))
-        return {**result, 'image': reference.get('image'), 'images': reference.get('images', [])}
+        return {**result, 'image': reference.get('image'), 'images': reference.get('images', []),
+                'generation_status': 'generated'}
 
 
 def generate_story(model, evidence, reference):
@@ -166,7 +223,7 @@ def _prepare(key):
         with database() as db:
             if feed_story(db, *key):
                 return
-        story(*key)
+        story_from_reference(*key, point_guide(*key))
     except HTTPException:
         # Справка из источника остаётся доступной; пользователь может повторить попытку.
         pass
@@ -179,11 +236,89 @@ class Speech(BaseModel):
     text: str = Field(min_length=1, max_length=7000)
 
 
-@router.post('/speech')
+@router.get('/status')
+def status():
+    try:
+        configured('TRIPWISE_MAI_API_KEY')
+    except HTTPException:
+        return {'speech_available': False, 'story_available': False}
+    def available(*keys):
+        try:
+            for key in keys:
+                configured(key)
+        except HTTPException:
+            return False
+        return True
+    return {'speech_available': available('TRIPWISE_MAI_SILERO_MODEL', 'TRIPWISE_MAI_SILERO_VOICE'),
+            'story_available': available('TRIPWISE_MAI_DEEPSEEK_MODEL')}
+
+
+def wave_frames(data):
+    with wave.open(BytesIO(data), 'rb') as audio:
+        parts = audio.getparams()
+        frames = audio.readframes(parts.nframes)
+        if not frames or len(frames) != parts.nframes * parts.nchannels * parts.sampwidth:
+            raise ValueError('Incomplete audio data')
+        return parts, frames
+
+
+def split_speech(text, limit):
+    chunks = []
+    while len(text) > limit:
+        end = max(text.rfind(mark, 0, limit) for mark in ('. ', '! ', '? ', '; ', '\n'))
+        end = end + 1 if end >= limit // 2 else text.rfind(' ', 0, limit)
+        end = end if end > 0 else limit
+        chunks.append(text[:end].strip())
+        text = text[end:].strip()
+    return [*chunks, text] if text else chunks
+
+
+@router.post('/speech', dependencies=POST_DEPENDENCIES)
 def speech(body: Speech):
     model = configured('TRIPWISE_MAI_SILERO_MODEL')
     voice = configured('TRIPWISE_MAI_SILERO_VOICE')
-    data = call('audio/speech', {'model': model, 'voice': voice, 'input': expand_names(body.text), 'response_format': 'wav'})
-    if not data.startswith(b'RIFF') or data[8:12] != b'WAVE':
-        raise HTTPException(502, 'Silero не вернул аудио в формате WAV.')
+    text = expand_names(body.text).strip()
+    if not text:
+        raise HTTPException(422, 'Введите текст для озвучки.')
+    deadline = monotonic() + 35
+
+    def synthesize(part):
+        remaining = deadline - monotonic()
+        if remaining < 1:
+            raise MAIRequestError()
+        return call('audio/speech', {'model': model, 'voice': voice, 'input': part, 'response_format': 'wav'},
+                    timeout=int(remaining))
+
+    def checked_audio():
+        try:
+            original = synthesize(text)
+        except MAIRequestError as error:
+            # A working voice can still reject a long request. Do not retry failures
+            # that can never be repaired with a smaller payload.
+            if (error.upstream_status not in {413, 422} and not error.input_too_long) or len(text) <= 900:
+                raise
+        else:
+            wave_frames(original)
+            return original
+        output = BytesIO()
+        frame_format = None
+        size = 0
+        with wave.open(output, 'wb') as audio:
+            for chunk in split_speech(text, 900):
+                params, frames = wave_frames(synthesize(chunk))
+                if frame_format is None:
+                    frame_format = params[:3]
+                    audio.setparams(params)
+                if params[:3] != frame_format:
+                    raise ValueError('Incompatible WAV fragments')
+                size += len(frames)
+                if size + 44 > MAX_AUDIO_BYTES:
+                    raise ValueError('Audio exceeds size limit')
+                audio.writeframes(frames)
+        return output.getvalue()
+
+    try:
+        data = checked_audio()
+    except (MAIRequestError, wave.Error, EOFError, ValueError):
+        raise HTTPException(503, 'Озвучка МАИ временно недоступна. Можно использовать голос браузера.') from None
     return Response(data, media_type='audio/wav', headers={'Cache-Control': 'no-store'})

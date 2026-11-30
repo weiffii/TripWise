@@ -14,7 +14,8 @@ from backend.mai_http import request_mai
 
 def routing_path(path):
     bundled = Path('/Applications/ChatGPT.app/Contents/Resources/cua_node/bin')
-    for candidate in (shutil.which('node', path=path), str(bundled / 'node')):
+    portable = ROOT / '.venv/node-runtime/package/bin/node.exe'
+    for candidate in (shutil.which('node', path=path), str(portable if os.name == 'nt' else bundled / 'node')):
         if not candidate:
             continue
         try:
@@ -40,7 +41,7 @@ def main():
         if status != 200:
             sys.exit(f'API МАИ вернул HTTP {status}. Проверьте ключ и доступ.')
         models = {item['id'] for item in json.loads(data)['data']}
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
         sys.exit(str(error) if isinstance(error, OSError) else 'Проверьте формат ключа или ответ списка моделей МАИ.')
     deepseek = next((name for name in ('DeepSeek-V4-Flash', 'deepseek-v4.1-flash') if name in models), None)
     silero = next((name for name in ('silero-tts', 'silero-tts-accented') if name in models), None)
@@ -62,7 +63,7 @@ def main():
                     print(f'Голос {voice} проверен: МАИ вернул WAV.')
                 else:
                     print(f'Проверка голоса не прошла (HTTP {status}). Пока используем голос браузера.')
-            except (OSError, ValueError):
+            except (OSError, subprocess.TimeoutExpired, ValueError):
                 print('Не удалось проверить голос. Пока используем голос браузера.')
     env = dict(os.environ, PATH=node_path, TRIPWISE_MAI_API_KEY=token, TRIPWISE_MAI_DEEPSEEK_MODEL=deepseek,
                TRIPWISE_MAI_SILERO_MODEL=silero or '', TRIPWISE_MAI_SILERO_VOICE=voice)
@@ -77,8 +78,18 @@ def main():
         listener.set_inheritable(True)
         port = listener.getsockname()[1]
         print(f'TripWise: http://127.0.0.1:{port}/', flush=True)
-        os.execve(sys.executable, [sys.executable, '-m', 'uvicorn', 'backend.main:app',
-                                  '--fd', str(listener.fileno()), '--reload'], env)
+        listener.close()
+        subprocess.run(
+            [
+                sys.executable,
+                '-m', 'uvicorn',
+                'backend.main:app',
+                '--host', '127.0.0.1',
+                '--port', str(port),
+                '--reload'
+            ],
+            env=env
+        )
 
 
 

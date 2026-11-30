@@ -22,6 +22,7 @@ function showStep(index) {
   heading.tabIndex = -1;
   heading.focus({preventScroll:true});
   document.querySelector('#questionnaire-steps').scrollIntoView({block:'start'});
+  if (index === steps.length - 1) void loadFavoritePlaces();
 }
 
 function firstInvalid(section) {
@@ -49,6 +50,10 @@ let saving = false;
 let lastCountry = "";
 let lastCity = "";
 const requiredPlaces = new Set();
+const maxRequiredPlaces = 20;
+let favoriteItems = null;
+let favoriteLoad = null;
+let favoriteError = false;
 function setStatus(text,state='') {statusText.textContent=text;statusText.dataset.state=state;}
 function selected(name) {return [...form.querySelectorAll(`input[name="${name}"]:checked`)].map(input=>input.value);}
 function currentCity() {return catalog?.countries.find(country=>country.code===countryInput.value)?.cities.find(city=>city.name===cityInput.value);}
@@ -62,7 +67,111 @@ function populateCities(desired) {
   if(cities.some(city=>city.name===desired)) cityInput.value=desired;
   requiredPlaces.clear();searchInput.value='';renderPlaces();updateSummary();updateCurrencyChoices();void loadCityPlaces();
 }
-function renderPlaces() {
+function setRequiredPlace(id, enabled, source, focusId = id) {
+  if (enabled === requiredPlaces.has(id) || enabled && requiredPlaces.size >= maxRequiredPlaces) return;
+  if (enabled) requiredPlaces.add(id);
+  else requiredPlaces.delete(id);
+  renderPlaces(focusId, source);
+  markEdited();
+}
+function acceptablePhoto(value) {
+  if (typeof value !== 'string') return '';
+  if (value.startsWith('/assets/')) return value;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url.href : '';
+  } catch { return ''; }
+}
+function renderFavoritePlaces(city, focusId) {
+  const section = document.querySelector('#favorite-places');
+  const cards = document.querySelector('#favorites-cards');
+  const status = document.querySelector('#favorites-status');
+  const retry = document.querySelector('#favorites-retry');
+  const cityKey = city?.name === 'Москва' ? 'moscow' : city?.name === 'Шанхай' ? 'shanghai' : '';
+  const focusedCard = focusId ?? document.activeElement?.dataset?.favoriteId;
+  section.hidden = !cityKey;
+  cards.replaceChildren();
+  if (!cityKey) return;
+  const items = (favoriteItems || []).filter(item => item.city === cityKey);
+  retry.hidden = !favoriteError;
+  status.textContent = favoriteError ? 'Не удалось загрузить избранные места.' :
+    favoriteItems === null ? 'Загружаем избранные места…' :
+    items.length ? '' : `В избранном пока нет мест для города ${city.name}.`;
+  const byId = new Map((city.pois || []).map(poi => [poi.id, poi]));
+  for (const item of items) {
+    const card = document.createElement('li');
+    card.className = 'questionnaire-favorite-card';
+    const photo = document.createElement('div');
+    photo.className = 'questionnaire-favorite-photo';
+    const emptyPhoto = document.createElement('span');
+    emptyPhoto.textContent = 'Фото пока нет';
+    const src = acceptablePhoto(item.image);
+    if (src) {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => photo.replaceChildren(emptyPhoto), {once:true});
+      image.src = src;
+      photo.append(image);
+    } else photo.append(emptyPhoto);
+    const info = document.createElement('div');
+    info.className = 'questionnaire-favorite-info';
+    const title = document.createElement('h4');
+    title.textContent = item.title;
+    const poi = byId.get(item.point);
+    const selected = poi && requiredPlaces.has(poi.id);
+    const note = document.createElement('p');
+    note.className = 'field-hint';
+    if (poi && item.title.localeCompare(poi.name, 'ru', {sensitivity:'base'}) !== 0) {
+      note.textContent = `Точка маршрута — ${poi.name}`;
+    } else if (!poi) {
+      note.textContent = item.point && searchInput.disabled ? 'Проверяем место по каталогу…' : 'Места пока нет в каталоге маршрутов.';
+    }
+    info.append(title);
+    if (note.textContent) info.append(note);
+    let button;
+    if (poi) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'outline-button';
+      button.dataset.favoriteId = item.id;
+      button.textContent = selected ? '✓ В обязательных местах' : 'Добавить в обязательные';
+      button.disabled = !selected && requiredPlaces.size >= maxRequiredPlaces;
+      button.setAttribute('aria-pressed', String(selected));
+      button.setAttribute('aria-label', `${selected ? 'Убрать из обязательных' : 'Добавить в обязательные'}: ${item.title}`);
+      button.addEventListener('click', () => setRequiredPlace(poi.id, !selected, 'favorite', item.id));
+      info.append(button);
+    }
+    card.append(photo,info);
+    cards.append(card);
+    if (button && item.id === focusedCard) button.focus({preventScroll:true});
+  }
+}
+async function loadFavoritePlaces() {
+  const city = currentCity();
+  if (!city || !availableCity(city) || favoriteItems !== null || favoriteLoad || favoriteError) return;
+  favoriteLoad = (async () => {
+    try {
+      const response = await fetch('/api/discover/favorites', {cache:'no-store',credentials:'same-origin'});
+      if (!response.ok) throw Error();
+      const items = await response.json();
+      favoriteItems = items.filter(item => item.kind === 'place' && typeof item.title === 'string');
+    } catch { favoriteError = true; }
+    finally {
+      favoriteLoad = null;
+      renderFavoritePlaces(currentCity());
+    }
+  })();
+  return favoriteLoad;
+}
+document.querySelector('#favorites-retry').addEventListener('click', () => {
+  favoriteError = false;
+  renderFavoritePlaces(currentCity());
+  void loadFavoritePlaces();
+});
+function renderPlaces(focusId, focusSource) {
   const city=currentCity();
   document.querySelector('#timezone-note').textContent=city?`Местное время города: ${city.timezone}.`:'Выберите город — время указывается по местному часовому поясу.';
   const pois=city?.pois||[];
@@ -74,26 +183,33 @@ function renderPlaces() {
   for(const poi of visible) {
     const label=document.createElement('label');label.className='choice poi-choice';
     const input=document.createElement('input');input.type='checkbox';input.name='required_poi_ids';input.value=poi.id;input.checked=requiredPlaces.has(poi.id);
+    input.disabled=!input.checked&&requiredPlaces.size>=maxRequiredPlaces;
     const name=document.createElement('span');name.textContent=poi.name;
-    input.addEventListener('change',()=>{if(input.checked) requiredPlaces.add(poi.id);else requiredPlaces.delete(poi.id);renderPlaces();});
+    input.addEventListener('change',()=>setRequiredPlace(poi.id,input.checked,'catalog'));
     label.append(input,name);list.append(label);
+    if(focusSource==='catalog'&&focusId===poi.id)input.focus({preventScroll:true});
   }
   const chips=document.querySelector('#selected-places');chips.replaceChildren();
   for(const id of requiredPlaces) {
     const poi=pois.find(item=>item.id===id)||{name:'Место прежнего каталога'};
     const chip=document.createElement('button');chip.type='button';chip.className='place-chip';chip.textContent=`${poi.name} ×`;chip.setAttribute('aria-label',`Убрать ${poi.name}`);
-    chip.addEventListener('click',()=>{requiredPlaces.delete(id);renderPlaces();markEdited();});chips.append(chip);
+    chip.addEventListener('click',()=>setRequiredPlace(id,false));chips.append(chip);
   }
   document.querySelector('#poi-count').textContent=matches.length>resultLimit?`Первые ${resultLimit} из ${matches.length}. Для других мест введите название.`:'';
   document.querySelector('#poi-empty').hidden=visible.length>0;
   document.querySelector('#poi-empty').textContent=!city?'Сначала выберите город.':pois.length?'Места не найдены. Попробуйте другое название.':'Для этого города подборка обязательных мест пока не подготовлена.';
+  document.querySelector('#places-note').textContent=requiredPlaces.size>=maxRequiredPlaces?
+    'Выбрано 20 мест. Уберите одно из них, чтобы добавить новое.':'Можно выбрать до 20 мест.';
+  if(focusSource!=='search')renderFavoritePlaces(city,focusSource==='favorite'?focusId:null);
 }
 async function loadCityPlaces() {
-  const city=currentCity();const sequence=++catalogLoad;if(!city||!availableCity(city))return;
+  const city=currentCity();const sequence=++catalogLoad;
+  const control=document.querySelector('#places-load-status');
+  if(!city||!availableCity(city)){searchInput.disabled=false;control.textContent='';return;}
   const key=city.name==='Москва'?'moscow':'shanghai';
-  const control=document.querySelector('#places-load-status');control.textContent='Загружаем каталог мест…';
+  control.textContent='Загружаем каталог мест…';
   searchInput.disabled=true;
-  try{const response=await fetch('/api/planned-trips/catalog/'+key,{cache:'no-store',credentials:'same-origin'});if(!response.ok)throw Error();const pois=await response.json();if(sequence!==catalogLoad)return;city.pois=pois.map(poi=>({id:poi.id,name:poi.name}));const known=new Set(city.pois.map(poi=>poi.id));const missing=[...requiredPlaces].filter(id=>!known.has(id));if(missing.length){control.textContent='Некоторые места прежней анкеты отсутствуют в текущем каталоге. Выберите их заново.';}else control.textContent='';renderPlaces();}catch{if(sequence===catalogLoad)control.textContent='Не удалось загрузить места. Обновите страницу перед созданием маршрута.';}finally{if(sequence===catalogLoad)searchInput.disabled=false;}
+  try{const response=await fetch('/api/planned-trips/catalog/'+key,{cache:'no-store',credentials:'same-origin'});if(!response.ok)throw Error();const pois=await response.json();if(sequence!==catalogLoad)return;city.pois=pois.map(poi=>({id:poi.id,name:poi.name}));const known=new Set(city.pois.map(poi=>poi.id));const missing=[...requiredPlaces].filter(id=>!known.has(id));if(missing.length){control.textContent='Некоторые места прежней анкеты отсутствуют в текущем каталоге. Выберите их заново.';}else control.textContent='';}catch{if(sequence===catalogLoad)control.textContent='Не удалось загрузить места. Обновите страницу перед созданием маршрута.';}finally{if(sequence===catalogLoad){searchInput.disabled=false;renderPlaces();}}
 }
 for(const [group,target] of [['primary_interests','#primary-interests'],['secondary_interests','#secondary-interests']]) {
   for(const [value,title]of categories){const label=document.createElement('label');label.className='choice';const input=document.createElement('input');input.type='checkbox';input.name=group;input.value=value;const span=document.createElement('span');span.textContent=title;if(group==='primary_interests'){const image=document.createElement('img');image.src=`/assets/card-${value}.svg`;image.alt='';image.loading='lazy';image.className='interest-image';label.append(image);label.classList.add('interest-card');}label.append(input,span);document.querySelector(target).append(label);}
@@ -264,10 +380,9 @@ cityInput.addEventListener('change',()=>{
   if(requiredPlaces.size && !window.confirm('При смене города выбранные обязательные места будут убраны. Продолжить?')) {cityInput.value=lastCity;return;}
   requiredPlaces.clear();searchInput.value='';lastCity=cityInput.value;renderPlaces();updateCurrencyChoices();void loadCityPlaces();markEdited();
 });
-searchInput.addEventListener('input',()=>renderPlaces());
-form.addEventListener('input',event=>{if([searchInput,countryInput,cityInput].includes(event.target))return;if([firstWalk,lastWalk].includes(event.target))renderMiddleDays();markEdited();});
-// checkbox input происходит до change: выбранные POI обновляем в change, не отправляя запрос.
-form.addEventListener('change',event=>{if(event.target.name==='required_poi_ids'){updateSummary();}});
+searchInput.addEventListener('input',()=>renderPlaces(null,'search'));
+// Места отмечаются после change в общей функции каталога и избранного.
+form.addEventListener('input',event=>{if(event.target.name==='required_poi_ids'||[searchInput,countryInput,cityInput].includes(event.target))return;if([firstWalk,lastWalk].includes(event.target))renderMiddleDays();markEdited();});
 form.addEventListener('submit',async event=>{
   event.preventDefault();
   if (saving || !loaded) return;

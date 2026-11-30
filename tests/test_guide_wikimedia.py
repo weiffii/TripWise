@@ -92,6 +92,18 @@ def image_response(*, author='<a href="/wiki/User:Anna">Анна</a>', label='CC
 
 
 class StoryTests(unittest.TestCase):
+    def test_source_id_without_coordinates_needs_exact_city_and_does_not_bypass_bad_coordinates(self):
+        item = entity()
+        item['claims'].pop('P625')
+        item['claims']['P131'] = [snak({'id':'Q649'})]
+        with self.provider({'Q123':item}):
+            story = wiki.build_story(poi(wikidata_id='Q123'))
+            self.assertIn('Музей часов', story['short_text'])
+            self.assertIsNone(wiki.build_story(poi()))
+            self.assertIsNone(wiki.build_story(poi(wikidata_id='Q123', city='shanghai')))
+            item['claims']['P625'] = [snak(coords(59.9, 30.3))]
+            self.assertIsNone(wiki.build_story(poi(wikidata_id='Q123')))
+
     def provider(self, items, page=None, picture=None):
         def request(endpoint, params):
             if endpoint == wiki.WIKIDATA_URL and params['action'] == 'wbgetentities':

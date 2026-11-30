@@ -106,47 +106,63 @@ def build_graph(document, policy, transfers=()):
     return graph
 
 
-def route_between(graph, entrances, exits, *, avoid_transit=(), require_transit=()):
-    start, finish = (None, 'start'), (None, 'finish')
+def _route_steps(parents, state, start, egress):
+    steps = [{'kind': 'walk_egress', 'duration_seconds': egress, 'from_stop': state[0][0],
+              'to_stop': None, 'line': ''}]
+    while state[0] != start:
+        vertex = state[0]
+        previous_state, edge = parents[state]
+        previous = previous_state[0]
+        trip = (vertex[1] or previous[1]) if previous != start else None
+        step = {'kind': edge[0], 'duration_seconds': edge[1], 'from_stop': previous[0],
+                'to_stop': vertex[0], 'line': trip[0] if trip else ''}
+        if trip:
+            step['route_relation_id'] = trip[1]
+        if edge[0] == 'walk_transfer':
+            step['source_id'] = edge[2]
+        elif edge[0] == 'rail_estimate' and len(edge) > 2:
+            step.update(edge[2])
+        steps.append(step)
+        state = previous_state
+    return list(reversed(steps))
+
+
+def _routes_from(graph, entrances, exits_by_target, *, avoid_transit=(), require_transit=()):
+    """Settle the rail graph once per distinct set of entrance costs."""
+    start = (None, 'start')
     head = {(stop, None): ('walk_access', _duration(seconds)) for stop, seconds in entrances.items() if (stop, None) in graph}
-    tail = {(stop, None): ('walk_egress', _duration(seconds)) for stop, seconds in exits.items()}
-    if not head or not tail:
-        return None
+    tails = defaultdict(list)
+    for key, exits in exits_by_target.items():
+        for stop, seconds in exits.items():
+            tails[stop, None].append((key, _duration(seconds)))
+    if not head or not tails:
+        return {}
     avoided = set(avoid_transit)
     required = {mode: 1 << (index + 1) for index, mode in enumerate(sorted(set(require_transit)))}
     if avoided & required.keys():
-        return None
+        return {}
     objective = 1 | sum(required.values())
     serial, best, parents = count(), {(start, 0): 0}, {}
     queue = [(0, next(serial), start, 0)]
+    finished = {}
+    target_count = sum(bool(exits) for exits in exits_by_target.values())
+    max_needed = float('inf')
     while queue:
         duration, _, vertex, used = heappop(queue)
+        if duration >= max_needed:
+            break
         state = (vertex, used)
         if duration != best[state]:
             continue
-        if vertex == finish:
-            steps = []
-            while state[0] != start:
-                vertex = state[0]
-                previous_state, edge = parents[state]
-                previous = previous_state[0]
-                trip = vertex[1] or previous[1]
-                if previous == start or vertex == finish:
-                    trip = None
-                step = {'kind': edge[0], 'duration_seconds': edge[1], 'from_stop': previous[0],
-                        'to_stop': vertex[0], 'line': trip[0] if trip else ''}
-                if trip:
-                    step['route_relation_id'] = trip[1]
-                if edge[0] == 'walk_transfer':
-                    step['source_id'] = edge[2]
-                elif edge[0] == 'rail_estimate' and len(edge) > 2:
-                    step.update(edge[2])
-                steps.append(step)
-                state = previous_state
-            return duration, list(reversed(steps))
+        if used == objective and vertex in tails:
+            for key, egress in tails[vertex]:
+                arrival = duration + egress
+                previous = finished.get(key)
+                if previous is None or arrival < previous[0]:
+                    finished[key] = arrival, state, egress
+            if len(finished) == target_count:
+                max_needed = max(route[0] for route in finished.values())
         neighbours = head if vertex == start else graph.get(vertex, {})
-        if used == objective and vertex in tail:
-            neighbours = {**neighbours, finish: tail[vertex]}
         for target, edge in neighbours.items():
             mode = target[1][0].split(':', 1)[0] if isinstance(target[1], tuple) else None
             if mode in avoided:
@@ -157,7 +173,13 @@ def route_between(graph, entrances, exits, *, avoid_transit=(), require_transit=
             if candidate < best.get(target_state, float('inf')):
                 best[target_state], parents[target_state] = candidate, (state, edge)
                 heappush(queue, (candidate, next(serial), target, used_modes))
-    return None
+    return {key: (duration, _route_steps(parents, state, start, egress))
+            for key, (duration, state, egress) in finished.items()}
+
+
+def route_between(graph, entrances, exits, *, avoid_transit=(), require_transit=()):
+    return _routes_from(graph, entrances, {None: exits}, avoid_transit=avoid_transit,
+                        require_transit=require_transit).get(None)
 
 
 def build_matrix(graph, poi_ids, approaches, *, avoid_transit=(), require_transit=(), only_pairs=None):
@@ -166,7 +188,6 @@ def build_matrix(graph, poi_ids, approaches, *, avoid_transit=(), require_transi
     # Several places can share the same station access times. Preserve station
     # order for ties and keep the result local to this graph and these filters.
     access = {}
-    routes = {}
     for key in poi_ids:
         directions = approaches.get(key, {})
         entrance = {int(stop): seconds for stop, seconds in directions.get('enter', {}).items()}
@@ -175,18 +196,21 @@ def build_matrix(graph, poi_ids, approaches, *, avoid_transit=(), require_transi
             tuple((stop, _duration(seconds)) for stop, seconds in entrance.items() if (stop, None) in graph),
             tuple((stop, _duration(seconds)) for stop, seconds in exit_times.items()),
         )
-    for origin in poi_ids:
-        for target in poi_ids:
-            if origin == target or only_pairs is not None and (origin, target) not in only_pairs:
-                continue
-            route_key = access[origin][0], access[target][1]
-            if route_key not in routes:
-                routes[route_key] = route_between(graph, dict(route_key[0]), dict(route_key[1]),
-                                                  avoid_transit=avoid_transit, require_transit=require_transit)
-            route = routes[route_key]
-            pairs.append({'from_poi_id': origin, 'to_poi_id': target,
-                          'status': 'known' if route is not None else 'unknown',
-                          'duration_seconds': None if route is None else route[0], 'distance_meters': None,
-                          'transport_steps': [] if route is None else [dict(step) for step in route[1]]})
+    requested = [(origin, target) for origin in poi_ids for target in poi_ids if origin != target
+                 and (only_pairs is None or (origin, target) in only_pairs)]
+    groups = defaultdict(dict)
+    for origin, target in requested:
+        entrance, exits = access[origin][0], access[target][1]
+        if entrance and exits and exits not in groups[entrance]:
+            groups[entrance][exits] = dict(exits)
+    routes = {entrance: _routes_from(graph, dict(entrance), targets, avoid_transit=avoid_transit,
+                                     require_transit=require_transit)
+              for entrance, targets in groups.items()}
+    for origin, target in requested:
+        route = routes.get(access[origin][0], {}).get(access[target][1])
+        pairs.append({'from_poi_id': origin, 'to_poi_id': target,
+                      'status': 'known' if route is not None else 'unknown',
+                      'duration_seconds': None if route is None else route[0], 'distance_meters': None,
+                      'transport_steps': [] if route is None else [dict(step) for step in route[1]]})
     return {'schema_version': '0.2', 'mode': 'public_transit', 'basis': 'geometric_estimate',
             'source_id': 'osm_rail_topology_with_estimated_time', 'pairs': pairs}

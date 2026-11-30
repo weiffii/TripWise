@@ -518,6 +518,7 @@ const dayLabel = (date, index) => 'День ' + (index + 1) + ' · ' +
 function updateGuide() {
   window.TripWiseGuide.update({
     personalGuide: !publishedId,
+    remoteGuide: true,
     city:trip.city,
     days:trip.plan.days.map((day,index) => {
       const occurrences = new Map();

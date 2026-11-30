@@ -90,6 +90,8 @@ function duration(p,pace){
  const base=Number.isFinite(p.duration_minutes)&&p.duration_minutes>0?p.duration_minutes:60;
  // User-specified duration (Moscow questionnaire) is exact, not an estimate.
  if(p.duration_locked===true)return Math.round(base);
+ if(p.visit_type==='monument'&&p.duration_source==='synthetic')
+  return pace==='relaxed'?20:Math.max(15,Math.min(20,base));
  const scaled=Math.max(20,Math.ceil(base*({relaxed:1.15,balanced:1,intensive:.9}[pace]||1)/5)*5);
  if(p.visit_type==='large_shopping_mall'&&p.duration_source==='synthetic')
   return Math.max(180,Math.min(240,scaled));
@@ -751,6 +753,15 @@ function planTrip(dataset,options){
  function schedule(sequence,day,otherPlans=[],pendingRequired=[]){return scheduleAttempt(sequence,day,otherPlans,pendingRequired)||scheduleAttempt(sequence,day,otherPlans,pendingRequired,true);}
  const blank=day=>({date:x.days[day],sequence:[],events:[],visit_ids:[],meal_ids:[],cost:0,missed:slotsByDay[day].length,
   fullMealsMissed:slotsByDay[day].filter(slot=>isFullMeal(slot.kind)).length,fullServiceCount:0,travel:0});
+ // Prefer a single visit to a neighborhood when the user selected several
+ // nearby monuments. Opening hours, meals and budget still decide feasibility.
+ const requiredMonuments=x.required.map(id=>x.byId.get(id)).filter(p=>p?.visit_type==='monument');
+ const nearbyMonumentPairs=requiredMonuments.flatMap((a,i)=>requiredMonuments.slice(i+1)
+  .filter(b=>distance(a,b)<=600).map(b=>[a.id,b.id]));
+ function monumentPairsTogether(plans){
+  const dates=new Map(plans.flatMap(p=>p.visit_ids.map(id=>[id,p.date])));
+  return nearbyMonumentPairs.filter(([a,b])=>dates.has(a)&&dates.get(a)===dates.get(b)).length;
+ }
  const score=plans=>{const visited=plans.flatMap(p=>p.sequence),covered=new Set(visited.flatMap(p=>p.categories));
   const meanActive=sum(plans.map(plan=>plan.active||0))/plans.length;
   // Prevent a single profitable day from hoarding the entire trip budget.
@@ -810,7 +821,13 @@ function planTrip(dataset,options){
  // Protect mandatory objects before any optional visits. Keeping alternative
  // states recovers both date assignments and orders (closed-day traps).
  const beamWidth=x.days.length<=5&&eligible.length<=12&&mandatory.length<=5?256:12;
- for(let i=0;i<mandatory.length;i++){const p=mandatory[i],pending=mandatory.slice(i+1).map(p=>p.id),next=[];for(const plans of beam){next.push(...insertions(plans,p,pending));next.push(plans);}const seen=new Set();beam=next.sort((a,b)=>score(b)-score(a)).filter(plans=>{const k=plans.map(p=>p.sequence.map(p=>p.id).join(',')).join('|');if(seen.has(k))return false;seen.add(k);return true;}).slice(0,beamWidth);if(metrics.search_limited)break;}
+ // Empty days in this stage have no optional stops or meals yet. Their
+ // temporary score cannot decide whether nearby mandatory monuments split.
+ function rankMandatory(plans){
+  return {plans, placed:sum(plans.map(p=>p.visit_ids.length)),
+   grouped:nearbyMonumentPairs.length?monumentPairsTogether(plans):0, value:score(plans)};
+ }
+ for(let i=0;i<mandatory.length;i++){const p=mandatory[i],pending=mandatory.slice(i+1).map(p=>p.id),next=[];for(const plans of beam){next.push(...insertions(plans,p,pending));next.push(plans);}const seen=new Set();beam=next.map(rankMandatory).sort((a,b)=>b.placed-a.placed||b.grouped-a.grouped||b.value-a.value).map(candidate=>candidate.plans).filter(plans=>{const k=plans.map(p=>p.sequence.map(p=>p.id).join(',')).join('|');if(seen.has(k))return false;seen.add(k);return true;}).slice(0,beamWidth);if(metrics.search_limited)break;}
  let plans=beam[0],value=score(plans);const selected=new Set(plans.flatMap(p=>p.visit_ids.concat(p.meal_ids)));
  const optional=shortlist.filter(p=>!required.has(p.id));
  // Spatial seeds plus category reserve. Each round evaluates bounded alternative
@@ -1134,7 +1151,7 @@ function visitTime(value){
 function flexibleVisitLimit(p,base,options,date){
  if(p.kind!=='attraction'||p.duration_locked||options.visit_times?.[date]?.[p.id]!=null||
     p.duration_source!=null&&p.duration_source!=='synthetic')return 0;
- const venueCap={large_shopping_mall:240,shopping_mall:180}[p.visit_type]??Infinity;
+ const venueCap={large_shopping_mall:240,shopping_mall:180,monument:20}[p.visit_type]??Infinity;
  return Math.max(0,Math.min(60,base,venueCap-base));
 }
 function stretchVisitGaps(dataset,options,days,selected=null){

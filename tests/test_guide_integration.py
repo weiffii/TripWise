@@ -271,7 +271,8 @@ class GuideIntegrationTests(unittest.TestCase):
         self.assertEqual(detail['coverage'], 'catalog')
         self.assertEqual(detail['research_status'], 'pending')
         self.assertIn('Музей Москвы', detail['short_text'])
-        self.assertIsNone(detail['full_text'])
+        self.assertGreater(len(detail['full_text']), len(detail['short_text']))
+        self.assertIn('экспонатом', detail['full_text'])
         self.assertIsNone(detail['image'])
         self.wikimedia.assert_not_called()
 
@@ -289,14 +290,23 @@ class GuideIntegrationTests(unittest.TestCase):
                 story = guide.catalog_story(poi)
                 self.assertEqual(story['coverage'], 'catalog', (city, poi_id))
                 self.assertIn(guide.expand_names(poi['name']), story['short_text'], (city, poi_id))
-                self.assertIsNone(story['full_text'], (city, poi_id))
+                self.assertTrue(story['full_text'] and len(story['full_text']) > len(story['short_text']),
+                                (city, poi_id))
                 self.assertEqual(story['match']['method'], 'catalog_id', (city, poi_id))
                 self.assertIsNone(story['image'], (city, poi_id))
-                self.assertEqual(story['facts'], [], (city, poi_id))
+                self.assertEqual(story['facts'][0]['title'], 'На что посмотреть', (city, poi_id))
                 self.assertTrue(all(source['url'].startswith('https://') for source in story['sources']),
                                 (city, poi_id))
                 count += 1
             self.assertGreaterEqual(count, minimum, city)
+        self.wikimedia.assert_not_called()
+
+    def test_public_route_embeds_playable_catalog_guide_without_external_lookup(self):
+        plan = {'days': [{'date': '2026-11-30', 'visits': [{'poi_id': 'museum'}, {'poi_id': 'unknown'}]}]}
+        guides = guide.route_guide_briefs('moscow', plan, include_catalog=True)
+        self.assertEqual(list(guides), ['museum'])
+        self.assertEqual(guides['museum']['status'], 'available')
+        self.assertIn('Музей Москвы', guides['museum']['full_text'])
         self.wikimedia.assert_not_called()
 
     def test_city_is_validated_before_wikimedia_lookup(self):

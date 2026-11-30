@@ -20,6 +20,11 @@ PLACES = {
     'bund': ('Набережная Вайтань', 'shanghai', 'Прогулочная набережная на западном берегу Хуанпу. Отсюда видно вечернюю панораму небоскрёбов Пудуна.'),
     'ukraina': ('Гостиница «Украина»', 'moscow', 'Одна из московских высоток на изгибе Москвы-реки. На здание хорошо смотреть с противоположной набережной.'),
 }
+PLANNING_POINTS = {
+    'zaryadye': 'moscow-cultural-p50',
+    'yuyuan': 'shanghai-demo:yu-garden',
+    'bund': 'shanghai-demo:bund',
+}
 
 
 def init_feed():
@@ -115,8 +120,12 @@ def favorites(user=Depends(current_user)):
             AND (kind='place' OR EXISTS (SELECT 1 FROM feed_routes WHERE route_id=item_id))
             ORDER BY rowid DESC""", (user['id'],))
         keys = set(published_places(db))
-        return [card(db, row[0], row[1], keys) for row in rows
-                if row[0] == 'route' or row[1] in PLACES or row[1] in keys]
+        items = [card(db, row[0], row[1], keys) for row in rows
+                 if row[0] == 'route' or row[1] in PLACES or row[1] in keys]
+        for item in items:
+            if item['kind'] == 'place' and item['id'] in PLANNING_POINTS:
+                item['point'] = PLANNING_POINTS[item['id']]
+        return items
 
 
 @router.get('/item/{kind}/{key:path}')
@@ -177,6 +186,8 @@ def publish(key: str, enabled: bool, user=Depends(current_user)):
 
 @router.get('/route/{key}')
 def public_plan(key: str):
+    from backend.guide import route_guide_briefs
+
     with database() as db:
         row = db.execute("SELECT p.* FROM planned_trips p JOIN feed_routes f USING(route_id) WHERE route_id=?", (key,)).fetchone()
         if row is None:
@@ -189,7 +200,13 @@ def public_plan(key: str):
               for event in day.get('events', day.get('visits', [])) if event.get('poi_id'))]))
         places = [place for start in range(0, len(ids), 256)
                   for place in catalog_selection(row['city'], CatalogSelection(poi_ids=ids[start:start + 256]))]
+        guides = route_guide_briefs(row['city'], plan, include_catalog=True)
+        for poi_id, guide in guides.items():
+            prepared = feed_story(db, row['city'], poi_id)
+            if prepared and prepared.get('full_text'):
+                guides[poi_id] = {**guide, **prepared, 'status': 'available', 'coverage': 'sources'}
         return {'places': places, 'city': row['city'], 'version': row['version'], 'poi_snapshot_id': row['poi_snapshot_id'],
+                'guide_briefs': guides,
                 'plan': plan, 'options': {key: options.get(key) for key in ('transport', 'group')}}
 
 

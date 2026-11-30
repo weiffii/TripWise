@@ -74,7 +74,13 @@ class LiveServerTests(unittest.TestCase):
     @classmethod
     def stop_server(cls):
         if hasattr(cls, "process") and cls.process.poll() is None:
-            cls.process.terminate()
+            if os.name == "nt":
+                # A virtualenv launcher can leave its Uvicorn child holding
+                # SQLite and log files after the launcher itself exits.
+                subprocess.run(["taskkill", "/PID", str(cls.process.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+            if cls.process.poll() is None:
+                cls.process.terminate()
             try:
                 cls.process.wait(timeout=5)
             except subprocess.TimeoutExpired:

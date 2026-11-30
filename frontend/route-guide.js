@@ -191,25 +191,48 @@
     }, 400);
   }
   let personalGuide = false;
+  let maiEnabled = false, maiCapabilities, maiStatusRequest;
   let remoteAudio, remoteUrl;
   const enhancedStories = new Map();
+  const pendingEnhancements = new Map();
+  const canPlay = () => supported || (maiEnabled && maiCapabilities?.speech_available !== false);
+  async function getMaiStatus() {
+    if (!maiEnabled) return {};
+    if (maiCapabilities) return maiCapabilities;
+    maiStatusRequest ||= requestJson('/api/mai-guide/status').catch(() => ({})).then(status => {
+      // Treat unconfigured and unauthenticated routes as using browser speech.
+      maiCapabilities = {speech_available: status.speech_available === true,
+        story_available: status.story_available === true};
+      return maiCapabilities;
+    });
+    return maiStatusRequest;
+  }
   async function enhance(stop, original) {
     if (!personalGuide || original?.status !== 'available') return original;
     if (enhancedStories.has(stop.contentKey)) return enhancedStories.get(stop.contentKey);
-    try {
+    if (pendingEnhancements.has(stop.contentKey)) return pendingEnhancements.get(stop.contentKey);
+    const pending = (async () => {
+      if (!(await getMaiStatus()).story_available) return original;
       const result = await requestJson('/api/mai-guide/' + encodeURIComponent(stop.city) + '/' + encodeURIComponent(stop.id) + '/story', {method:'POST'});
       if (!result.short_text?.trim() || !result.full_text?.trim()) return original;
-      const story = {...original, short_text:result.short_text, full_text:result.full_text, facts:result.facts, sources:result.sources, images:result.images || original.images, image:result.image || original.image};
+      const refreshed = result.generation_status === 'generated' ||
+        (original.coverage === 'catalog' && result.generation_status === 'source');
+      if (!refreshed) return original;
+      const story = {...original, coverage:result.coverage, match:result.match || original.match,
+        short_text:result.short_text, full_text:result.full_text, facts:result.facts || original.facts,
+        sources:result.sources || original.sources, images:result.images || original.images, image:result.image || original.image};
       enhancedStories.set(stop.contentKey, story);
       stories.set(stop.contentKey, story);
       return story;
-    } catch { return original; }
+    })().catch(() => original).finally(() => pendingEnhancements.delete(stop.contentKey));
+    pendingEnhancements.set(stop.contentKey, pending);
+    return pending;
   }
   async function trySilero(text, token) {
     try {
       const response = await fetch('/api/mai-guide/speech', {method:'POST',
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
-      if (!response.ok) return false;
+        credentials:'same-origin', headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+      if (!response.ok || !response.headers.get('Content-Type')?.toLowerCase().startsWith('audio/')) return false;
       const blob = await response.blob();
       if (token !== generation) return true;
       remoteUrl = URL.createObjectURL(blob);
@@ -220,6 +243,11 @@
         stopSpeech();
         notification.textContent = 'Рассказ завершён.';
         updatePlayer();
+      };
+      audio.onerror = () => {
+        if (token !== generation || state === 'loading') return;
+        stopSpeech(false);
+        void speak(true);
       };
       await audio.play();
       if (token !== generation) return true;
@@ -263,7 +291,7 @@
     if (!stop) return;
     el('guide-now').textContent = audioFact ? stop.name + ' · ' + audioFact.title : stop.name;
     toggle.textContent = {playing:'Пауза', paused:'Продолжить', loading:'Загрузка…'}[state] || 'Слушать';
-    toggle.disabled = !(supported || personalGuide) || state === 'loading' || storyFor(stop)?.status !== 'available';
+    toggle.disabled = !canPlay() || state === 'loading' || storyFor(stop)?.status !== 'available';
     const stops = availableStops();
     const position = stops.findIndex(item => item.key === stop.key);
     previous.disabled = position <= 0;
@@ -314,26 +342,31 @@
     return chunks;
   }
 
-  async function speak() {
+  async function speak(browserOnly = false) {
     const stop = audioStop();
-    if (!stop || !(supported || personalGuide)) return;
+    if (!stop || !canPlay()) {
+      if (stop) notification.textContent = 'Озвучка недоступна. Рассказ можно прочитать.';
+      updatePlayer();
+      return;
+    }
     const story = audioStory || storyFor(stop);
     if (!story || story.status !== 'available') return;
     audioStory = story;
     const language = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(story.language || '') ? story.language : 'ru';
     const locale = language.toLowerCase() === 'ru' ? 'ru-RU' : language;
-    if (personalGuide && !segments.length && !audioFact) {
-      const text = (story.full_text || story.short_text);
+    const text = audioFact ? audioFact.text : (story.full_text || story.short_text);
+    if (!browserOnly && maiEnabled && !segments.length && text) {
       const pending = ++generation;
       state = 'loading';
       updatePlayer();
-      const played = text && await trySilero(text, pending);
+      const capabilities = await getMaiStatus();
+      if (pending !== generation) return;
+      const played = capabilities.speech_available && await trySilero(text, pending);
       if (pending !== generation || played) return;
       state = 'idle';
     }
     if (!supported) { notification.textContent = 'Озвучка недоступна. Рассказ можно прочитать.'; updatePlayer(); return; }
     if (!segments.length) {
-      const text = audioFact ? audioFact.text : (story.full_text || story.short_text);
       if (typeof text !== 'string' || !text.trim()) return;
       segments = speechChunks(text, locale);
     }
@@ -366,7 +399,7 @@
   }
 
   toggle.addEventListener('click', () => {
-    if (!(supported || personalGuide) || state === 'loading') return;
+    if (!canPlay() || state === 'loading') return;
     if (remoteAudio) {
       if (state === 'playing') { remoteAudio.pause(); state = 'paused'; }
       else { void remoteAudio.play().catch(() => {}); state = 'playing'; }
@@ -561,8 +594,8 @@
     const detailStatus = el('guide-detail-status');
     showPhotos(stop, story);
     el('guide-reading').hidden = !available;
-    el('guide-listen').hidden = !available || !(supported || personalGuide);
-    el('guide-voice-hint').hidden = !available || supported || personalGuide;
+    el('guide-listen').hidden = !available || !canPlay();
+    el('guide-voice-hint').hidden = !available || canPlay();
     el('guide-history').textContent = available ? story.full_text || story.short_text : '';
     renderFacts(stop, available ? story.facts : []);
     renderSources(available ? story.sources : []);
@@ -628,13 +661,19 @@
     original ||= await openStory(stop);
     if (version !== detailVersion) return;
     showStory(stop, original);
-    if (personalGuide && original?.status === 'available' && !enhancedStories.has(stop.contentKey))
+    if (personalGuide && original?.coverage === 'catalog' && original.research_status === 'pending') {
+      el('guide-detail-status').textContent = 'Ищем подробную историю. Краткий рассказ уже доступен.';
+      original = await loadStory(stop, true);
+      if (version !== detailVersion) return;
+      showStory(stop, original, true);
+    }
+    if (original?.coverage === 'catalog') return;
+    if (personalGuide && original?.status === 'available' && maiCapabilities?.story_available !== false && !enhancedStories.has(stop.contentKey))
       el('guide-detail-status').textContent = 'Готовим расширенный рассказ по источникам…';
     const story = await enhance(stop, original);
     if (version !== detailVersion) return;
     if (story !== original) showStory(stop, story, true);
-    else if (personalGuide && original?.status === 'available' && !enhancedStories.has(stop.contentKey))
-      el('guide-detail-status').textContent = 'Пока показываем справку: расширенный рассказ не удалось подготовить.';
+    else if (personalGuide && original?.status === 'available') showStory(stop, original, true);
   }
   async function move(delta) {
     const stops = availableStops();
@@ -694,6 +733,7 @@
       }
       city = model.city;
       personalGuide = Boolean(model.personalGuide);
+      maiEnabled = Boolean(model.personalGuide || model.remoteGuide);
       showOnMap = model.showOnMap;
       const priorDate = days[dayIndex]?.date;
       days = model.days.map((day, index) => ({...day, stops: day.stops.map((stop, order) => ({

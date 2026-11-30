@@ -280,6 +280,18 @@ label.pace-choice { position: relative; display: grid; grid-template-columns: 18
 .selected-places { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
 .place-chip { background: var(--accent); color: var(--primary); border: 1px solid var(--line); padding: 9px 12px; border-radius: 30px; font-size: 13px; }
 .poi-options { display: grid; gap: 10px; }
+.questionnaire-favorites { margin: 18px 0 22px; }
+.questionnaire-favorites h3 { margin: 0 0 10px; }
+#favorites-status:empty { display: none; }
+.questionnaire-favorite-cards { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(200px,100%),1fr)); gap: 12px; list-style: none; margin: 0; padding: 0; }
+.questionnaire-favorite-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: var(--surface); }
+.questionnaire-favorite-card:has([aria-pressed="true"]) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.questionnaire-favorite-photo { display: grid; place-items: center; width: 100%; aspect-ratio: 16/9; color: var(--muted); background: var(--accent); }
+.questionnaire-favorite-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.questionnaire-favorite-info { display: grid; justify-items: start; gap: 9px; padding: 12px; overflow-wrap: anywhere; }
+.questionnaire-favorite-info h4,.questionnaire-favorite-info p { margin: 0; }
+.questionnaire-favorite-info button { width: 100%; text-align: left; white-space: normal; }
+.questionnaire-favorite-info [aria-pressed="true"] { color: var(--primary); background: var(--accent); }
 .summary-cover { background-image: linear-gradient(135deg,#68587550,#dba7bc30),url('/assets/paris-sunset.jpg'); }
 .saved-draft::after { background-image: url('/assets/istanbul-panorama.jpg'); }
 @media(max-width:800px) {

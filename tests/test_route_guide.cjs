@@ -58,23 +58,29 @@ function setup({voice = true, voices = []} = {}) {
   get('guide-speed').value = '1';
   document = {body, getElementById:get, createElement:() => new Element(), querySelectorAll:() => formats};
   const spoken = [];
+  const audioTracks = [];
   const synth = {
     getVoices:() => voices, paused:false,
     speak:utterance => spoken.push(utterance),
     pause() { this.paused = true; }, resume() { this.paused = false; }, cancel() { spoken.push('cancelled'); },
   };
   class Utterance { constructor(text) { this.text = text; } }
+  class AudioTrack {
+    constructor(url) { this.url = url; audioTracks.push(this); }
+    async play() { this.paused = false; }
+    pause() { this.paused = true; }
+  }
   const window = {addEventListener() {}};
   if (voice) Object.assign(window, {speechSynthesis:synth, SpeechSynthesisUtterance:Utterance});
   const requests = [];
   const timers = new Map();
   let timerId = 0;
-  const context = vm.createContext({window, document, Image:Element, URL, CSS:{escape:value => value},
+  const context = vm.createContext({window, document, Image:Element, Audio:AudioTrack, URL, CSS:{escape:value => value},
     SpeechSynthesisUtterance:Utterance,
     setTimeout:callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout:id => timers.delete(id),
-    fetch:(url, options) => new Promise(resolve => requests.push({url, options, resolve:(body, ok = true) =>
-      resolve({ok, json:async () => body})})),
+    fetch:(url, options) => new Promise(resolve => requests.push({url, options, resolve:(body, ok = true, type = 'application/json') =>
+      resolve({ok, headers:{get:() => type}, json:async () => body, blob:async () => body})})),
   });
   vm.runInContext(localStories, context);
   vm.runInContext(source, context);
@@ -89,7 +95,7 @@ function setup({voice = true, voices = []} = {}) {
       callback();
     }
   };
-  return {get, guide, spoken, show, requests, formats, model, runTimers};
+  return {get, guide, spoken, show, requests, formats, model, runTimers, audioTracks};
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -98,6 +104,40 @@ const cards = node => node.children.map(row => row.children[0]);
 const cardIds = node => cards(node).map(card => card.dataset.guideKey.split('/').at(-2));
 const story = (id, fields = {}) => ({poi_id:id, city:'moscow', status:'available', short_text:'История ' + id + '.',
   full_text:'Подробный рассказ ' + id + '.', language:'ru', facts:[], sources:[], ...fields});
+
+test('any guide uses Silero when configured and falls back to the same text on a bad audio response', async () => {
+  for (const wav of [true, false]) {
+    const {get, guide, requests, model, spoken, audioTracks} = setup();
+    guide.update({...model(['a']),remoteGuide:true});
+    get('trip-tab-guide').click();
+    requests[0].resolve(statuses([['a','available']]));
+    await settle();
+    cards(get('guide-places'))[0].click();
+    const content = story('a', {coverage:'catalog',research_status:'unavailable'});
+    requests[1].resolve(content);
+    await settle();
+    get('guide-play').click();
+    assert.equal(requests[2].url, '/api/mai-guide/status');
+    requests[2].resolve({speech_available:true, story_available:false});
+    await settle();
+    assert.equal(requests[3].url, '/api/mai-guide/speech');
+    assert.equal(JSON.parse(requests[3].options.body).text, get('guide-history').textContent);
+    requests[3].resolve(wav ? new Blob(['fixture'], {type:'audio/wav'}) : {}, true, wav ? 'audio/wav' : 'application/json');
+    await settle();
+    if (wav) {
+      assert.equal(audioTracks.length, 1);
+      assert.equal(spoken.length, 0);
+      get('guide-play').click();
+      assert.equal(audioTracks[0].paused, true);
+      get('guide-play').click();
+      assert.equal(audioTracks[0].paused, false);
+      audioTracks[0].onended();
+    } else {
+      assert.equal(audioTracks.length, 0);
+      assert.equal(spoken[0].text, content.full_text);
+    }
+  }
+});
 
 test('guide checks the visible list lazily and keeps eligible stops in route order', async () => {
   const {get, guide, requests, model} = setup();

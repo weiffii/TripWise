@@ -25,8 +25,8 @@ router = APIRouter(prefix='/api/guide', tags=['Аудиогид'], dependencies=
 City = Literal['moscow', 'shanghai']
 POI_ID_MAX = 512
 LANGUAGE = 'ru'
-VERSION = '3'
-PREVIOUS_VERSION = '2'
+VERSION = '4'
+PREVIOUS_VERSION = '3'
 POSITIVE_TTL = 30 * 86400
 NEGATIVE_TTL = 86400
 STALE_TTL = 180 * 86400
@@ -264,7 +264,7 @@ def point_guide(city: City, poi_id: Annotated[str, Path(min_length=1, max_length
                 else fallback_response(poi, 'unavailable', updated))
 
 
-def route_guide_briefs(city, plan):
+def route_guide_briefs(city, plan, *, include_catalog=False):
     """Attach available history at route creation, with no external requests."""
     keys = set()
     for day in plan.get('days', []):
@@ -284,5 +284,10 @@ def route_guide_briefs(city, plan):
             continue
         updated, known = cached.get(key, (0, None))
         source = editorial_story(city, key) or (known if time() - updated <= STALE_TTL else None) or curated_story(city, key)
-        result[key] = response_for(poi, 'available', source) if source else response_for(poi, 'pending')
+        if source:
+            result[key] = response_for(poi, 'available', source)
+        elif include_catalog and poi['category'] in CATALOG_CATEGORIES:
+            result[key] = fallback_response(poi, 'unavailable')
+        else:
+            result[key] = response_for(poi, 'pending')
     return result

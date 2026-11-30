@@ -27,6 +27,7 @@ class MoscowRoutePriorityTests(unittest.TestCase):
         prefs = SimpleNamespace(city='moscow', model_dump=lambda **_: {'route_priority': 'cost'})
         data = route_previews.PreviewComparison(expected_version=1, route_priority='cost')
         with (patch.object(route_previews, '_previews', {}),
+              patch('backend.guide.route_guide_briefs', return_value={}),
               patch.object(route_previews, 'engine_preferences', return_value=({'route_priority': 'cost'}, prefs)),
               patch('backend.shanghai.build_plan') as build):
             source = route_previews._put_preview(base, {}, user, request)

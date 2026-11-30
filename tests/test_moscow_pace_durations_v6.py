@@ -1,5 +1,7 @@
-"""Moscow visit-duration semantics, independent of full V7 dataset."""
+"""Проверки длительности посещений и группировки памятников Москвы."""
+from datetime import datetime
 import unittest
+from unittest.mock import patch
 from ai_ds.moscow_catalog import MODEL_VERSION, planning_fields
 from ai_ds.moscow_engine_adapter import engine_input, timestamp
 
@@ -51,6 +53,39 @@ class MoscowPaceDurations(unittest.TestCase):
         self.assertEqual(palace['visit_type']['value'], 'historic_site')
         self.assertLess(palace['duration_minutes']['value'], 100)
 
+    def test_standalone_monument_is_a_short_visit(self):
+        for name in ('Памятник Янке Купале', 'Бюст Физика', 'Монумент в честь победы'):
+            fields = planning_fields(row(name, 'history'))
+            self.assertEqual(fields['visit_type']['value'], 'monument')
+            self.assertIn(fields['duration_minutes']['value'], (15, 20))
+            self.assertEqual(fields['opening_hours']['value'][0], ['08:00', '22:00'])
+        self.assertEqual(planning_fields(row('Памятник архитектуры XIX века', 'history'))['visit_type']['value'],
+                         'historic_site')
+        plaque = planning_fields(row('П. Л. Капице', 'history',
+                                     osm_tags={'historic': 'memorial', 'memorial': 'plaque'}))
+        self.assertEqual(plaque['visit_type']['value'], 'monument')
+        self.assertIn(plaque['duration_minutes']['value'], (15, 20))
+
+    def test_actual_nearby_memorials_stay_on_one_day_of_three(self):
+        from backend.moscow import plan_moscow
+        from backend.shanghai import MoscowPreferences
+
+        keys = {'moscow-osm-node-9693047698', 'moscow-osm-node-9693141549', 'moscow-osm-node-9693141548'}
+        prefs = MoscowPreferences.model_validate(dict(
+            city='moscow', timezone='Europe/Moscow', start_date='2026-11-30', days=3,
+            day_start='08:00', day_end='20:00', pace='balanced', transport='walk',
+            group=dict(adult=1, child=0, senior=0, pet=0), primary_interests=['museums', 'history'],
+            secondary_interests=[], required_ids=sorted(keys), budget_amount=15000,
+            budget_currency='RUB', budget_basis='per_group',
+        ))
+        with patch.dict('os.environ', {'MOSCOW_OSRM_FOOT': '', 'MOSCOW_OSRM_CAR': ''}):
+            plan, _, _ = plan_moscow(prefs)
+        grouped = [[visit for visit in day['visits'] if visit['poi_id'] in keys] for day in plan['days']]
+        self.assertEqual([len(row) for row in grouped if row], [3])
+        for visit in next(row for row in grouped if row):
+            start, end = (datetime.fromisoformat(visit[key]) for key in ('start_at', 'end_at'))
+            self.assertIn((end - start).total_seconds() / 60, range(15, 21))
+
     def test_verified_source_duration_and_prices_preserved(self):
         profile = planning_fields(row('ТЦ Проверенный', duration_minutes=65, price_rub=340))
         self.assertEqual(profile['duration_minutes']['value'], 65)
@@ -60,7 +95,7 @@ class MoscowPaceDurations(unittest.TestCase):
 
     def test_deterministic_with_new_model_version(self):
         sample = row('ТЦ Дружба', tags={'shop': 'mall'})
-        self.assertIn('v3', MODEL_VERSION)
+        self.assertIn('v4', MODEL_VERSION)
         self.assertEqual(planning_fields(sample), planning_fields(sample))
 
     def test_python_adapter_passes_duration_policy_and_user_lock(self):
