@@ -600,6 +600,7 @@ function renderTrip() {
   routeMap.beginPlan();
   refreshedLegs.clear();
   const moscow = trip.city === 'moscow';
+  window.renderTripwiseCityTips?.(trip.city);
   document.querySelector('.route-result-hero').style.backgroundImage =
     `linear-gradient(90deg, #1b1425df, #20172b45), url("/assets/feed/${moscow ? 'moscow' : 'shanghai'}.jpg")`;
   element('route-title').textContent = moscow ? 'Москва' : 'Шанхай';

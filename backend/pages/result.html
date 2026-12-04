@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ваш маршрут — TripWise</title>
-  <script src="/theme.js?v=20261122-unified2"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261130-pro2">
+  <script src="/theme.js?v=dark-default"></script>
+  <link rel="stylesheet" href="/styles.css?v=lilac-details">
   <script src="/destination-visuals.js?v=20261122-editor1" defer></script>
   <script src="/route-map.js?v=20261123-stop-details" defer></script>
   <script src="/guide-stories.js?v=2" defer></script>
@@ -15,7 +15,10 @@
   <script src="/travelbook.js?v=2" defer></script>
   <link rel="stylesheet" href="/trip-navigation.css?v=1">
   <script src="/trip-navigation.js?v=1" defer></script>
-  <script src="/trip-result.js?v=20261130-guide18" defer></script>
+  <link rel="stylesheet" href="/city-tips.css?v=12">
+  <script src="/city-tips-data.js?v=1" defer></script>
+  <script src="/city-tips.js?v=6" defer></script>
+  <script src="/trip-result.js?v=20261202-city-tips" defer></script>
 <link rel="stylesheet" href="/discover.css"><script src="/discover.js" defer></script></head>
 <body class="questionnaire-page">
   <header class="header"><a class="brand" href="/" aria-label="TripWise — главная">TripWise<span class="brand-dot">.</span></a>
@@ -162,8 +165,27 @@
         </section>
       </article>
     </section>
-    <section id="trip-panel-tips" class="guide-intro trip-guide" role="tabpanel" aria-labelledby="trip-tab-tips" hidden>
-      <h2>Рекомендованные приложения</h2>
+    <section id="trip-panel-tips" class="city-tips" role="tabpanel" aria-labelledby="trip-tab-tips" hidden>
+      <p id="city-tips-empty" class="form-section">Советы для этого направления пока недоступны.</p>
+      <div id="city-tips-content" hidden>
+        <header class="city-tips-header">
+          <h2 id="city-tips-city"></h2>
+          <div class="city-tips-jumps" aria-label="Разделы полезных советов">
+            <a href="#city-tips-app-title">Приложения ↓</a>
+            <a href="#city-tips-advice-title">Советы ↓</a>
+          </div>
+        </header>
+        <section class="city-tips-section city-tips-app-section" aria-labelledby="city-tips-app-title">
+          <h3 id="city-tips-app-title" class="city-tips-title">Полезные приложения</h3>
+          <ul id="city-tips-apps" class="city-tips-grid city-tips-apps"></ul>
+        </section>
+        <section class="city-tips-section" aria-labelledby="city-tips-advice-title">
+          <h3 id="city-tips-advice-title" class="city-tips-title">Советы путешественникам</h3>
+          <div id="city-tips-filters" class="city-tips-filters" role="group" aria-label="Категории советов"></div>
+          <p id="city-tips-count" class="city-tips-count" role="status"></p>
+          <ul id="city-tips-advice" class="city-tips-grid city-tips-advice"></ul>
+        </section>
+      </div>
     </section>
     <aside id="guide-player" class="guide-player" aria-label="Плеер аудиогида" hidden>
       <div class="guide-player-track"><span class="section-number">АУДИОГИД</span><strong id="guide-now"></strong></div>

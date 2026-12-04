@@ -32,10 +32,6 @@ fetch('/api/auth/me', {cache:'no-store', credentials:'same-origin'}).then(respon
   document.querySelectorAll('[data-open-auth]').forEach(button => button.hidden=true);
   document.querySelector('#home-account').hidden=false;
 }).catch(() => {});
-const pauseScenes=document.querySelector('#pause-scenes');
-pauseScenes.addEventListener('click',()=>{const paused=pauseScenes.getAttribute('aria-pressed')!=='true';pauseScenes.setAttribute('aria-pressed',String(paused));document.querySelector('.city-scenes').classList.toggle('paused',paused);pauseScenes.textContent=paused?'Продолжить анимацию':'Приостановить анимацию';});
-
-
 // Одна форма используется для двух режимов, поэтому поля не дублируются.
 function setMode(nextMode) {
   if (submitting) return;
