@@ -242,8 +242,9 @@ def _repaired(original, candidate, gap, context, expected, profile):
            for event in candidate_day['events']):
         return False
     pace = context.get('day_pace_overrides', {}).get(gap.day, profile['pace'])
-    if pace == 'relaxed' and sum(event['type'] == 'visit' for event in candidate_day['events']) > max(
-            4, sum(event['type'] == 'visit' for event in original_day['events'])):
+    pace_limit = {'relaxed': 4, 'balanced': 6, 'intensive': 8}[pace]
+    if sum(event['type'] == 'visit' for event in candidate_day['events']) > max(
+            pace_limit, sum(event['type'] == 'visit' for event in original_day['events'])):
         return False
     old_meals = {(event.get('meal_kind'), event['poi_id']) for event in original_day['events'] if event['type'] == 'meal'}
     new_meals = {(event.get('meal_kind'), event['poi_id']) for event in candidate_day['events'] if event['type'] == 'meal'}

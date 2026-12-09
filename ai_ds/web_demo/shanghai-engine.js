@@ -26,20 +26,22 @@ function normalize(dataset,o){
  const currency=dataset.currency??'CNY',profiles=dataset.leg_profiles??null;
  must(typeof currency==='string'&&/^[A-Z]{3}$/.test(currency),'Неверная валюта каталога.');
  must(profiles===null||typeof profiles==='object'&&!Array.isArray(profiles),'Неверные профили переходов.');
- const globalCoordinates=currency!=='CNY'||profiles!==null;
+ const rate=dataset.fx_to_cny??FX_TO_CNY[currency];
+ must(Number.isFinite(rate)&&rate>0,'Missing planning exchange rate.');
+ const compact=dataset.compact_waits===true;
  const primary=unique(o.primary_interests||o.interests||[]),secondary=unique(o.secondary_interests||[]).filter(x=>!primary.includes(x)),interests=primary.concat(secondary);
  must(interests.length>0&&interests.every(x=>CATEGORIES.includes(x)),'Выберите хотя бы один интерес.');
  const pace=o.pace||'balanced';must(!!PACES[pace],'Неизвестный темп.');
  const n=o.days??2;must(Number.isInteger(n)&&n>=1&&n<=14,'Число дней: 1–14.');
  const start=minute(o.day_start||'09:00'),end=minute(o.day_end||'19:00');must(end-start>=60,'Дневное окно должно быть от одного часа.');
- const budget=o.budget_cny??1500;must(Number.isFinite(budget)&&budget>=0&&budget<=1e7,'Неверный бюджет.');
+ const budget=o.budget_cny??1500;must(Number.isFinite(budget)&&budget>=0&&budget*rate<=1e7,'Неверный бюджет.');
  const group={adult:1,child:0,senior:0,pet:0,...(o.group||{})};must(['adult','child','senior','pet'].every(k=>Number.isInteger(group[k])&&group[k]>=0&&group[k]<=30)&&group.adult+group.child+group.senior>0,'Проверьте состав группы.');
  const transport=o.transport||'mixed';must(['mixed','walk','transit','taxi'].includes(transport),'Неверный вид транспорта.');
  const transportModes=o.transport_modes??null;
  must(transportModes===null||Array.isArray(transportModes)&&transportModes.length>0&&transportModes.length<=3&&
   unique(transportModes).length===transportModes.length&&transportModes.every(mode=>['walk','transit','taxi'].includes(mode))&&
   transport===(transportModes.length===1?transportModes[0]:'mixed'),'Неверное сочетание транспорта.');
- const byId=new Map();for(const p of dataset.pois){must(p&&typeof p.id==='string'&&!byId.has(p.id),'Повторный ID объекта.');must(['attraction','restaurant'].includes(p.kind)&&Array.isArray(p.categories),'Неверный тип объекта.');must(Number.isFinite(p.lat)&&Number.isFinite(p.lon)&&(globalCoordinates?Math.abs(p.lat)<=90&&Math.abs(p.lon)<=180:p.lat>=30&&p.lat<=32&&p.lon>=120&&p.lon<=123),'Неверные координаты.');must(p.opening&&Array.isArray(p.opening.closed_weekdays),'Отсутствуют часы работы.');byId.set(p.id,p);}
+ const byId=new Map();for(const p of dataset.pois){must(p&&typeof p.id==='string'&&!byId.has(p.id),'Повторный ID объекта.');must(['attraction','restaurant'].includes(p.kind)&&Array.isArray(p.categories),'Неверный тип объекта.');must(Number.isFinite(p.lat)&&Number.isFinite(p.lon)&&Math.abs(p.lat)<=90&&Math.abs(p.lon)<=180,'Неверные координаты.');must(p.opening&&Array.isArray(p.opening.closed_weekdays),'Отсутствуют часы работы.');byId.set(p.id,p);}
  const required=unique(o.required_ids||[]);must(required.every(id=>byId.has(id)),'Обязательное место отсутствует в каталоге.');
  const tripDays=dates(o.start_date||'2026-11-18',n);
  must(!o.day_settings||typeof o.day_settings==='object'&&!Array.isArray(o.day_settings)&&
@@ -51,20 +53,25 @@ function normalize(dataset,o){
   must(last-first>=60,'Индивидуальное дневное окно должно быть от 60 минут.');
   return {date,start:first,end:last};
  });
- const routePriority=currency==='RUB'?(o.route_priority||'balanced'):'balanced';
+ const routePriority=o.route_priority||'balanced';
  must(['balanced','walking','transfers','cost'].includes(routePriority),'Недопустимый приоритет маршрута.');
- return {primary,secondary,interests,pace,days:tripDays,day_windows,start,end,budget,group,transport,transport_modes:transportModes,required,pois:dataset.pois,byId,currency,routePriority,leg_profiles:profiles,osm_tables:o.osm_tables||null,transit_router:transitRouter(dataset.transport)};
+ return {primary,secondary,interests,pace,days:tripDays,day_windows,start,end,budget,group,transport,transport_modes:transportModes,required,pois:dataset.pois,byId,currency,rate,compact,routePriority,leg_profiles:profiles,osm_tables:o.osm_tables||null,transit_router:transitRouter(dataset.transport)};
 }
-function priorityPenalty(priority,leg){
+function priorityPenalty(priority,leg,scoreRate){
  if(priority==='walking')return (leg.walking_minutes??leg.planned_minutes)*5;
  if(priority==='transfers')return (leg.transfers??2)*18;
- if(priority==='cost')return leg.transport_cost_cny*.08;
+ if(priority==='cost')return leg.transport_cost_cny*scoreRate*.08;
  return 0;
 }
 function selectedModes(settings){return settings.transport_modes||(settings.transport==='mixed'?['walk','transit','taxi']:[settings.transport]);}
+function connectorLimit(x,modes){
+ if(modes.includes('walk'))return 0;
+ if(modes.length===1&&modes[0]==='taxi')return 600;
+ if(!x.compact&&modes.length===1&&modes[0]==='transit')return x.group.senior||x.group.child?1200:1800;
+ return 1000;
+}
 function allowedActualMode(leg,settings){return Boolean(leg)&&(!settings.transport_modes||leg.mode==='start'||settings.transport_modes.includes(leg.mode));}
-function preferNetworkLegs(legs,currency){
- if(currency!=='RUB')return legs;
+function preferNetworkLegs(legs){
  const mapped=legs.filter(leg=>leg.source!=='moscow-straight-line-estimate');
  return mapped.length?mapped:legs;
 }
@@ -102,11 +109,11 @@ function duration(p,pace){
 }
 function matrixCell(osm,a,b,mode){if(!osm||!a||!b)return null;const table=osm[mode==='walk'?'foot':'car'];if(!table||!Array.isArray(table.ids))return null;const i=table.ids.indexOf(a.id),j=table.ids.indexOf(b.id);if(i<0||j<0)return null;const n=table.durations?.[i]?.[j],d=table.distances?.[i]?.[j];return Number.isFinite(n)&&n>=0?{seconds:n,metres:Number.isFinite(d)&&d>=0?d:null}:null;}
 function hasLegProfile(profiles,mode){return profiles!==null&&Object.hasOwn(profiles,mode);}
-function transportLeg(a,b,transport,g,date,osm=null,router=null,departureMinute=null,maxCost=Infinity,profiles=null){
+function transportLeg(a,b,transport,g,date,osm=null,router=null,departureMinute=null,maxCost=Infinity,profiles=null,rate=1){
  if(!a||a.id===b.id)return {base_minutes:0,buffer_minutes:0,planned_minutes:0,distance_m:0,transport_cost_cny:0,mode:'start',source:'start',reason:'Отель не задан.'};
  if(transport==='mixed'){
   const preference={walk:0,transit:1,taxi:2};
-  const candidates=['walk','transit','taxi'].map(mode=>transportLeg(a,b,mode,g,date,osm,router,departureMinute,maxCost,profiles)).filter(Boolean);
+  const candidates=['walk','transit','taxi'].map(mode=>transportLeg(a,b,mode,g,date,osm,router,departureMinute,maxCost,profiles,rate)).filter(Boolean);
   candidates.sort((a,b)=>a.planned_minutes-b.planned_minutes||a.base_minutes-b.base_minutes||preference[a.mode]-preference[b.mode]||a.transport_cost_cny-b.transport_cost_cny);
   return candidates.length?{...candidates[0],selection_reason:'fastest_affordable_planned_time',mixed_candidates:candidates.map(c=>({mode:c.mode,planned_minutes:c.planned_minutes,transport_cost_cny:c.transport_cost_cny,source:c.source}))}:null;
  }
@@ -132,7 +139,8 @@ function transportLeg(a,b,transport,g,date,osm=null,router=null,departureMinute=
   if(mode==='transit'&&router){
    const result=router.route(a,b,{group:g,date,departure_min:departureMinute});if(!result)return null;
    must(Number.isFinite(result.base_minutes)&&result.base_minutes>0&&Number.isFinite(result.planned_minutes)&&result.planned_minutes>=result.base_minutes&&Number.isFinite(result.transport_cost_cny)&&result.transport_cost_cny>=0&&Number.isFinite(result.distance_m)&&result.distance_m>=0,'Транспортный модуль вернул некорректный переход.');
-   return result.transport_cost_cny<=maxCost+1e-7?{...result,mode:'transit'}:null;
+   const fare=result.transport_cost_cny/rate;
+   return fare<=maxCost+1e-7?{...result,transport_cost_cny:fare,mode:'transit'}:null;
   }
  const road=direct*1.25;
  let base,cost=0,reason,source='synthetic_distance_estimate',metres=road;
@@ -144,18 +152,20 @@ function transportLeg(a,b,transport,g,date,osm=null,router=null,departureMinute=
  if(mode==='taxi'){const cars=Math.ceil((persons+Math.ceil(g.pet/2))/4);cost=round((16+Math.max(0,metres/1000-3)*2.8)*cars);}
  if(mode==='transit')cost=round(g.adult*4+g.child*2+g.senior*2);
  const planned=Math.ceil((base*(mode==='walk'?1.1:1.18)+(mode==='walk'?2:4))/5)*5;
+ cost/=rate;
  return cost<=maxCost+1e-7?{base_minutes:base,buffer_minutes:planned-base,planned_minutes:planned,transport_cost_cny:cost,distance_m:Math.round(metres),mode,source,reason}:null;
 }
 function catalogQuality(p){
  const s=p.catalog_signals;
  return s?75*Number(!!s.multiple_sources)+35*Number(!!s.has_hours)+25*Number(!!s.verified_entrance):0;
 }
-function scorePOI(p,x,chosen,day){const inter=p.categories,primary=x.primary.filter(c=>inter.includes(c)),secondary=x.secondary.filter(c=>inter.includes(c)),isRequired=x.required.includes(p.id);
- const f=flags(p,day);let nearest=chosen.length?Math.min(...chosen.map(z=>distance(z,p))):0;
+function scorePOI(p,x,chosen,day,f=flags(p,day)){const inter=p.categories,primary=x.primary.filter(c=>inter.includes(c)),secondary=x.secondary.filter(c=>inter.includes(c)),isRequired=x.required.includes(p.id);
+ const nearest=chosen.length?Math.min(...chosen.map(z=>distance(z,p))):0;
  const popularity=Math.min(50,Math.log2(1+Math.max(0,p.review_count||0))*3);
- return (isRequired?30000:0)+primary.length*2000+secondary.length*240+(primary.some(c=>!chosen.some(z=>z.categories.includes(c)))?2000:0)+(secondary.some(c=>!chosen.some(z=>z.categories.includes(c)))?500:0)+(f.seasonal&&!f.offSeason?160:0)-f.crowdPenalty*30-(nearest>7000?nearest/4:nearest/10)+((p.rating||(p.catalog_signals?0:4))*5)+catalogQuality(p)+popularity-groupPrice(p,x.group)*.4;
+ return (isRequired?30000:0)+primary.length*2000+secondary.length*240+(primary.some(c=>!chosen.some(z=>z.categories.includes(c)))?2000:0)+(secondary.some(c=>!chosen.some(z=>z.categories.includes(c)))?500:0)+(f.seasonal&&!f.offSeason?160:0)-f.crowdPenalty*30-(nearest>7000?nearest/4:nearest/10)+((p.rating||(p.catalog_signals?0:4))*5)+catalogQuality(p)+popularity-groupPrice(p,x.group)*x.rate*.4;
 }
-function rankPois(dataset,options){const x=normalize(dataset,options);return x.pois.map(p=>{const matched=x.interests.filter(c=>p.categories.includes(c));const active=x.days.some(d=>flags(p,d).available&&suitable(p,x.group));return {poi_id:p.id,matched_interests:matched,match_count:matched.length,priority_score:round(scorePOI(p,x,[],x.days[0])),reasons:[matched.length?'Совпадение: '+matched.map(c=>LABELS[c]).join(', '):'Другие категории',x.required.includes(p.id)?'Обязательно':'',!active?'Нет доступного дня':''].filter(Boolean)};}).sort((a,b)=>b.priority_score-a.priority_score||a.poi_id.localeCompare(b.poi_id)).map((v,i)=>({...v,rank:i+1}));}
+function rankPois(dataset,options){return rankNormalizedPois(normalize(dataset,options));}
+function rankNormalizedPois(x,availability){return x.pois.map(p=>{const matched=x.interests.filter(c=>p.categories.includes(c));const flagsByDay=availability?.get(p.id);const active=suitable(p,x.group)&&(flagsByDay?flagsByDay.some(f=>f.available):x.days.some(d=>flags(p,d).available));return {poi_id:p.id,matched_interests:matched,match_count:matched.length,priority_score:round(scorePOI(p,x,[],x.days[0],flagsByDay?.[0])),reasons:[matched.length?'Совпадение: '+matched.map(c=>LABELS[c]).join(', '):'Другие категории',x.required.includes(p.id)?'Обязательно':'',!active?'Нет доступного дня':''].filter(Boolean)};}).sort((a,b)=>b.priority_score-a.priority_score||a.poi_id.localeCompare(b.poi_id)).map((v,i)=>({...v,rank:i+1}));}
 function selectAttractions(x){
  const candidates=x.pois.filter(p=>p.kind==='attraction'&&x.days.some(d=>flags(p,d).available)&&suitable(p,x.group));
  const byId=new Map(candidates.map(p=>[p.id,p]));const ordered=[],selected=new Set();const record=(p,reason)=>{if(p&&!selected.has(p.id)){selected.add(p.id);ordered.push({poi:p,reason});}};
@@ -257,12 +267,12 @@ function legacyPlanTrip(dataset,options){
   const picks=[];
   for(const p of restaurants){if(used.has(p.id)||!suitable(p,x.group))continue;const f=flags(p,state.date);if(!f.available)continue;
     const allowance=x.budget-spent-groupPrice(p,x.group)-requiredReserve(p.id)-foodReserve(true);
-    const from=state.position;let leg=transportLeg(from,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles);if(!leg)continue;
+    const from=state.position;let leg=transportLeg(from,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles,x.rate);if(!leg)continue;
    const duration=Math.max(50,Math.min(60,Math.round(p.duration_minutes)));
     const rawArrival=state.now+leg.planned_minutes;let arrival=Math.max(rawArrival,f.open,slot.earliest);
     const depart=state.now+(arrival-rawArrival);
     if(depart!==state.now&&leg.mode==='transit'&&x.transit_router){
-     const revised=transportLeg(from,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,depart,allowance,x.leg_profiles);if(!revised)continue;
+     const revised=transportLeg(from,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,depart,allowance,x.leg_profiles,x.rate);if(!revised)continue;
      leg=revised;arrival=depart+leg.planned_minutes;
      // Один консервативный пересчёт: если нужен ещё один сдвиг, кандидат неустойчив.
      if(arrival<f.open||arrival<slot.earliest)continue;
@@ -288,14 +298,14 @@ function legacyPlanTrip(dataset,options){
   function visitChoices(state){const picks=[];for(const p of state.queue){if(used.has(p.id))continue;const f=flags(p,state.date);if(!f.available||!suitable(p,x.group))continue;
    if(state.blockedForFood?.has(p.id))continue;
    const allowance=x.budget-spent-groupPrice(p,x.group)-requiredReserve(p.id)-foodReserve();
-   const leg=transportLeg(state.position,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles);if(!leg)continue;const dur=duration(p,x.pace),arrival=state.now+leg.planned_minutes;
+   const leg=transportLeg(state.position,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles,x.rate);if(!leg)continue;const dur=duration(p,x.pace),arrival=state.now+leg.planned_minutes;
    if(arrival<f.open||arrival+dur>f.close||arrival+dur>x.end){skipped.opening++;continue;}
    const ticket=groupPrice(p,x.group);if(spent+ticket+leg.transport_cost_cny+requiredReserve(p.id)+foodReserve()>x.budget+1e-7){skipped.budget++;continue;}
    const mandatory=required.has(p.id),newPrimary=x.primary.filter(c=>p.categories.includes(c)&&!covered.has(c)).length;
    const newSecondary=x.secondary.filter(c=>p.categories.includes(c)&&!covered.has(c)).length;
    // Geographic proximity determines ordering once the attraction shortlist has been fixed.
    const anchor=state.lastAttraction||state.queue[0]||null;
-   const anchorLeg=transportLeg(anchor,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles);
+   const anchorLeg=transportLeg(anchor,p,x.transport,x.group,state.date,x.osm_tables,x.transit_router,state.now,allowance,x.leg_profiles,x.rate);
    const spatial=anchorLeg?anchorLeg.planned_minutes+anchorLeg.distance_m/200:leg.planned_minutes+leg.distance_m/200;
    const popularity=Math.min(10,Math.log2(1+Math.max(0,p.review_count||0))*.5);
    const score=(mandatory?600:0)+newPrimary*180+newSecondary*65+((p.rating||4)*2)+popularity-spatial*2-f.crowdPenalty*12-(dur>140?12:0);
@@ -362,22 +372,27 @@ function planTrip(dataset,options){
  const anchored=anchoredDays.length>0,anchorPenalties=new Map();
  const groupCount=x.group.adult+x.group.child+x.group.senior;
  const budgetPerDay=x.budget/x.days.length;
+ // Budget comparisons and returned totals use catalog amounts. Multiplication by
+ // the same positive rate preserves those comparisons. Scale mixed money/time
+ // scores into CNY and express absolute monetary thresholds in catalog units.
+ const compactCostWeight=1/.087;
+ const scoreRate=x.rate*(x.compact?compactCostWeight:1);
  const dailyBudgetPerPerson=budgetPerDay/groupCount;
- const lowBudget=x.currency==='RUB'&&dailyBudgetPerPerson<2800;
- const experienceBudget=x.currency==='RUB'&&!lowBudget;
- const highBudget=experienceBudget&&dailyBudgetPerPerson>=4000;
+ const localMoney=cny=>cny/x.rate;
+ const lowBudget=x.compact&&dailyBudgetPerPerson<localMoney(243.6);
+ const experienceBudget=x.compact&&!lowBudget;
+ const highBudget=experienceBudget&&dailyBudgetPerPerson>=localMoney(348);
  // Soft experience budget for *each* meal, per person, not a compulsory spend.
- // Any money not useful for suitable venues remains unspent. Other cities keep
- // their existing currency-specific selection and cost model.
- const diningTargets={breakfast:Math.min(1400,dailyBudgetPerPerson*.09),
-                      lunch:Math.min(highBudget?2000:1200,dailyBudgetPerPerson*.22),
-                      dinner:Math.min(highBudget?2600:1600,dailyBudgetPerPerson*.28)};
+ // Any money not useful for suitable venues remains unspent.
+ const diningTargets={breakfast:Math.min(localMoney(121.8),dailyBudgetPerPerson*.09),
+                      lunch:Math.min(localMoney(highBudget?174:104.4),dailyBudgetPerPerson*.22),
+                      dinner:Math.min(localMoney(highBudget?226.2:139.2),dailyBudgetPerPerson*.28)};
  const isFullMeal=kind=>kind==='lunch'||kind==='dinner';
  function fullService(p,kind){
   return p.food_type==='restaurant'||p.food_type==='cafe'&&p.meal_suitability?.[kind]==='likely';
  }
  function planMealAllowed(p,kind){
-  return mealAllowed(p,kind)&&!(x.currency==='RUB'&&isFullMeal(kind)&&
+  return mealAllowed(p,kind)&&!(x.compact&&isFullMeal(kind)&&
    ['bakery','coffee_shop','nightclub'].includes(p.food_type));
  }
  function mealExperience(p,kind){
@@ -395,16 +410,16 @@ function planTrip(dataset,options){
   // Without a recognized venue type or evidence, a larger check does not
   // indicate a better dinner. Keep the previous price-aware behavior rather
   // than paying extra for an unknown restaurant's arbitrary estimate.
-  if(!p.food_type)return cost.get(p.id)*.28-(Number.isFinite(p.rating)?p.rating*2:0);
+  if(!p.food_type)return cost.get(p.id)*scoreRate*.28-(Number.isFinite(p.rating)?p.rating*2:0);
   const pricePerPerson=cost.get(p.id)/groupCount,target=diningTargets[kind]||0;
   // Higher price is not inherently better. Near-target price is only a small
   // tie-breaker after food type, suitability, rating and travel distance.
   const mismatch=Math.abs(Math.min(pricePerPerson,target*1.5)-target);
   const fullServicePreference=isFullMeal(kind)&&!fullService(p,kind)?(kind==='dinner'?130:90):0;
-  return mismatch*.065+Math.max(0,pricePerPerson-target)*.055-mealExperience(p,kind)*10+fullServicePreference;
+  return (mismatch*.065+Math.max(0,pricePerPerson-target)*.055)*scoreRate-mealExperience(p,kind)*10+fullServicePreference;
  }
- const fallbackPriceLimit=Math.max(0,Math.min(600*groupCount,budgetPerDay*.24));
- const optionalTicketLimit=lowBudget?Math.max(220*groupCount,budgetPerDay*.55):Infinity;
+ const fallbackPriceLimit=Math.max(0,Math.min(localMoney(52.2)*groupCount,budgetPerDay*.24));
+ const optionalTicketLimit=lowBudget?Math.max(localMoney(19.14)*groupCount,budgetPerDay*.55):Infinity;
  function anchorPenalty(p,day){
   if(!anchors[day])return 0;
   if(!anchorPenalties.has(p.id)){
@@ -423,7 +438,7 @@ function planTrip(dataset,options){
  // Moscow needs a small dedicated budget for late-window repair; Shanghai retains
  // its previous evaluation limit, so a city-specific improvement cannot silently
  // increase processing time or search behavior for the Shanghai pilot.
- const MAX_EVALUATIONS=x.currency==='RUB'&&dataset.compact_waits?9000+Math.min(3000,Math.max(0,x.days.length-5)*400):6000;
+ const MAX_EVALUATIONS=x.compact?9000+Math.min(3000,Math.max(0,x.days.length-5)*400):6000;
  const metrics={evaluations:0,evaluation_limit:MAX_EVALUATIONS,search_limited:false,
   transport_calls:0,transport_cache_hits:0,food_candidates:0,late_window_insertions:0};
  const calendar=x.days.map(dayCalendar);
@@ -433,7 +448,7 @@ function planTrip(dataset,options){
  const minFood=food.length?Math.min(...food.map(p=>cost.get(p.id))):0;
  const slotCandidates=slotsByDay.map((slots,day)=>slots.map(slot=>food.filter(p=>{
   const f=available.get(p.id)[day];
-  return planMealAllowed(p,slot.kind)&&f.available&&(x.currency!=='RUB'||
+  return planMealAllowed(p,slot.kind)&&f.available&&(!x.compact||
    Math.max(slot.earliest,f.open)<=Math.min(slot.latest,f.close-durations.get(p.id)));
  })));
  // Lower bound respects actual meal suitability: cheap coffee-to-go must not
@@ -447,8 +462,9 @@ function planTrip(dataset,options){
  // impossible dinner for every later day blocks cheap breakfasts and lunches.
  // Reserve a *feasible* daily meal floor across all days, oldest meal first.
  // This is a budget policy, not a declaration that an unreserved meal is free.
+ const insufficientMealBudget=sum(mealMinimums.flat())+sum(x.required.map(id=>cost.get(id)||0))>x.budget;
  const affordableMealMinimums=mealMinimums.map(row=>{
-  if(!lowBudget)return row;
+  if(!lowBudget&&!insufficientMealBudget)return row;
   let availableBudget=Math.max(0,budgetPerDay*.82);
   return row.map(price=>{
    if(price>0&&price<=availableBudget+.001){availableBudget-=price;return price;}
@@ -479,7 +495,7 @@ function planTrip(dataset,options){
  const fixedPetConflict=x.transport==='transit'&&x.group.pet>0;
  if(fixedPetConflict||mandatoryMinutes>availableMinutes&&x.required.length>12){
   const days=x.days.map((date,i)=>({date,events:[],visit_ids:[],meal_ids:[],total_cost_cny:0,active_minutes:0,active_limit_minutes:x.day_windows[i].end-x.day_windows[i].start,rest_minutes:0,starts_at:null,ends_at:null,warnings:[]}));
-  return {schema_version:'shanghai-demo-v1',model_version:'bounded-joint-insertion-v5',status:'infeasible',diagnostic_codes:fixedPetConflict?['PET_TRANSIT_UNSUPPORTED']:['REQUIRED_DURATION_LOWER_BOUND'],days,selected_ids:[],warnings:[fixedPetConflict?'Питомцы и выбранный общественный транспорт несовместимы с консервативными правилами этой модели. Выберите пеший или смешанный транспорт; перевозка питомцев в метро/автобусе не подтверждена.':'На обязательные места требуется не менее '+mandatoryMinutes+' мин посещений; доступно '+availableMinutes+' мин за '+x.days.length+' дн. Даже без транспорта и дополнительного питания все обязательные места не помещаются.','Длительности, цены, часы и рейтинги каталога демонстрационные; вывод относится к этой модели.'],ranking:rankPois(dataset,options),checks:{time:'passed',budget:'passed',opening_hours:'passed',meals:slots.length?'failed':'passed',required_places:x.required.length?'failed':'passed',interest_coverage:'failed',primary_interests:'failed',no_gaps:'passed',no_duplicates:'passed'},unplaced_required_ids:x.required.slice(),uncovered_interests:x.interests.slice(),summary:{total_cost_cny:0,budget_cny:x.budget,visit_count:0,meal_count:0,planned_travel_minutes:0,estimated_travel_minutes:0,transport_cost_cny:0,covered_interests:[],days_count:days.length,group:x.group,transport_mode:x.transport,synthetic_data:true,first_last_poi:true,skipped_filters:{},daily_visits:days.map(()=>0),osm_legs:0,stage1_selected_ids:[],stage1_count:0,clusters:days.map(d=>({date:d.date,ids:[]})),required_total:x.required.length,required_placed:0,meal_repair_count:0,optimizer:metrics}};
+  return {schema_version:'shanghai-demo-v1',model_version:'bounded-joint-insertion-v5',status:'infeasible',diagnostic_codes:fixedPetConflict?['PET_TRANSIT_UNSUPPORTED']:['REQUIRED_DURATION_LOWER_BOUND'],days,selected_ids:[],warnings:[fixedPetConflict?'Питомцы и выбранный общественный транспорт несовместимы с консервативными правилами этой модели. Выберите пеший или смешанный транспорт; перевозка питомцев в метро/автобусе не подтверждена.':'На обязательные места требуется не менее '+mandatoryMinutes+' мин посещений; доступно '+availableMinutes+' мин за '+x.days.length+' дн. Даже без транспорта и дополнительного питания все обязательные места не помещаются.','Длительности, цены, часы и рейтинги каталога демонстрационные; вывод относится к этой модели.'],ranking:rankNormalizedPois(x,available),checks:{time:'passed',budget:'passed',opening_hours:'passed',meals:slots.length?'failed':'passed',required_places:x.required.length?'failed':'passed',interest_coverage:'failed',primary_interests:'failed',no_gaps:'passed',no_duplicates:'passed'},unplaced_required_ids:x.required.slice(),uncovered_interests:x.interests.slice(),summary:{total_cost_cny:0,budget_cny:x.budget,visit_count:0,meal_count:0,planned_travel_minutes:0,estimated_travel_minutes:0,transport_cost_cny:0,covered_interests:[],days_count:days.length,group:x.group,transport_mode:x.transport,synthetic_data:true,first_last_poi:true,skipped_filters:{},daily_visits:days.map(()=>0),osm_legs:0,stage1_selected_ids:[],stage1_count:0,clusters:days.map(d=>({date:d.date,ids:[]})),required_total:x.required.length,required_placed:0,meal_repair_count:0,optimizer:metrics}};
  }
  const eligible=x.pois.filter(p=>(p.kind==='attraction'||cafesOnly&&p.kind==='restaurant')&&allowed(p)&&available.get(p.id).some(f=>f.available));
  const utilities=new Map();
@@ -487,7 +503,7 @@ function planTrip(dataset,options){
   if(!utilities.has(p.id))utilities.set(p.id,
    x.primary.filter(c=>p.categories.includes(c)).length*1000+x.secondary.filter(c=>p.categories.includes(c)).length*180+
    Math.max(0,p.rating||0)*3+Math.min(20,Math.log2(1+(p.review_count||0)))+catalogQuality(p)-
-   cost.get(p.id)*(x.currency==='RUB'?(lowBudget?.32:.055):.03));
+   cost.get(p.id)*scoreRate*(x.compact?(lowBudget?.32:.055):.03));
   return utilities.get(p.id);
  }
  // Under a constrained Moscow budget, affordable nature/history/viewpoints are
@@ -505,7 +521,7 @@ function planTrip(dataset,options){
   for(let day=0;day<x.days.length;day++){
    matching.filter(p=>available.get(p.id)[day].available&&cost.get(p.id)<=Math.max(fallbackPriceLimit,budgetPerDay*.30))
     .sort((a,b)=>(anchors[day]?anchorPenalty(a,day)-anchorPenalty(b,day):0)+
-      (cost.get(a.id)-cost.get(b.id))*.35||cost.get(a.id)-cost.get(b.id)||a.id.localeCompare(b.id))
+      (cost.get(a.id)-cost.get(b.id))*scoreRate*.35||cost.get(a.id)-cost.get(b.id)||a.id.localeCompare(b.id))
     .slice(0,Math.max(8,Math.ceil(24/x.days.length))).forEach(include);
   }
  }
@@ -540,28 +556,28 @@ function planTrip(dataset,options){
  const legModes=selectedModes(x);
  const staticLegs=legModes.every(mode=>hasLegProfile(x.leg_profiles,mode));
  const legCache=new Map();function leg(a,b,day,at,allowance=Infinity){if(allowance<-.00001)return null;const key=(a?.id||'@')+'>'+b.id+(staticLegs?'':'|'+day+'|'+at);let values;if(legCache.has(key)){metrics.transport_cache_hits++;values=legCache.get(key);}else{metrics.transport_calls++;
-  values=legModes.map(mode=>transportLeg(a,b,mode,x.group,x.days[day],x.osm_tables,x.transit_router,at,Infinity,x.leg_profiles)).filter(value=>allowedActualMode(value,x));
+  values=legModes.map(mode=>transportLeg(a,b,mode,x.group,x.days[day],x.osm_tables,x.transit_router,at,Infinity,x.leg_profiles,x.rate)).filter(value=>allowedActualMode(value,x));
   // Walking is always permitted as a short connector unless the request is strictly walk-only
   // (which already has a walk profile). Do not silently allow a long walking journey.
   // Even a taxi/transit-only itinerary can use a very short walking connector.
   // A mixed itinerary must also compare real walk profiles before summoning a cab.
-  const connectorLimit=legModes.includes('walk')?0:legModes.includes('taxi')&&legModes.length===1?600:1000;
-  if(a&&connectorLimit&&distance(a,b)<=connectorLimit){
-   const local=transportLeg(a,b,'walk',x.group,x.days[day],x.osm_tables,null,at,Infinity,x.leg_profiles);
+  const maxConnector=connectorLimit(x,legModes);
+  if(a&&maxConnector&&distance(a,b)<=maxConnector){
+   const local=transportLeg(a,b,'walk',x.group,x.days[day],x.osm_tables,null,at,Infinity,x.leg_profiles,x.rate);
    if(local)values.push({...local,selection_reason:'short_local_walking_connector'});
   }legCache.set(key,values);}
   const bothRequired=x.transport==='walk'&&required.has(a?.id)&&required.has(b.id);
   const walkLimit=bothRequired?(x.group.senior?65:x.group.child?75:90):60;
   const affordable=preferNetworkLegs(values.filter(v=>v.transport_cost_cny<=Math.max(0,allowance)+1e-7&&
-   (x.currency!=='RUB'||v.mode!=='walk'||v.planned_minutes<=walkLimit&&
-    (!Number.isFinite(v.distance_m)||v.distance_m<=6000))),x.currency);
+   (!x.compact||v.mode!=='walk'||v.planned_minutes<=walkLimit&&
+    (!Number.isFinite(v.distance_m)||v.distance_m<=6000))));
   const walk=affordable.find(v=>v.mode==='walk'&&v.planned_minutes<=(x.group.senior?11:x.group.child?14:18));
   // Short city-centre car loops rarely compensate for pickup and boarding.
   // Only choose a car when it saves a meaningful amount of *door-to-door* time.
   const possible=affordable.filter(v=>!(x.routePriority==='balanced'&&walk&&v.mode==='taxi'&&
     v.planned_minutes+Math.min(8,Math.max(3,walk.planned_minutes*.4))>=walk.planned_minutes))
-   .sort((a,b)=>a.planned_minutes+priorityPenalty(x.routePriority,a)-
-    b.planned_minutes-priorityPenalty(x.routePriority,b)||a.transport_cost_cny-b.transport_cost_cny);
+   .sort((a,b)=>a.planned_minutes+priorityPenalty(x.routePriority,a,scoreRate)-
+    b.planned_minutes-priorityPenalty(x.routePriority,b,scoreRate)||a.transport_cost_cny-b.transport_cost_cny);
   return possible[0]||null;
  }
  const sumCost=plans=>sum(plans.map(p=>p.cost));
@@ -620,7 +636,18 @@ function planTrip(dataset,options){
    time=Math.max(opens,arrival)+durations.get(p.id);previous=p;
   }return wait;
  }
- function scheduleAttempt(sequence,day,otherPlans=[],pendingRequired=[],skipMeals=false,mealStrategy='route'){if(metrics.evaluations>=MAX_EVALUATIONS){metrics.search_limited=true;return null;}metrics.evaluations++;const slots=slotsByDay[day],dayStart=x.day_windows[day].start,dayEnd=x.day_windows[day].end;let now=dayStart,position=null,spent=0,slotIndex=0,missed=0;const events=[],used=new Set(otherPlans.flatMap(p=>p.meal_ids)),otherCost=sumCost(otherPlans),meal_ids=[],visit_ids=[];
+ function scheduleAttempt(sequence,day,otherPlans=[],pendingRequired=[],skipMeals=false,mealStrategy='route',
+  paceLimit=PACES[x.pace].max){
+  if(sequence.length>paceLimit){
+   const visits=sequence.filter(p=>p.kind==='attraction');
+   const requiredVisits=visits.filter(p=>required.has(p.id)).length;
+   if(visits.length>Math.max(paceLimit,requiredVisits))return null;
+  }
+  if(metrics.evaluations>=MAX_EVALUATIONS){metrics.search_limited=true;return null;}
+  metrics.evaluations++;
+  const slots=slotsByDay[day],dayStart=x.day_windows[day].start,dayEnd=x.day_windows[day].end;
+  let now=dayStart,position=null,spent=0,slotIndex=0,missed=0;
+  const events=[],used=new Set(otherPlans.flatMap(p=>p.meal_ids)),otherCost=sumCost(otherPlans),meal_ids=[],visit_ids=[];
   const requiredReserve=sum(pendingRequired.filter(id=>!sequence.some(p=>p.id===id)).map(id=>cost.get(id)||0));
   // Blank future-day placeholders are *not* funded days. The old test
   // otherPlans.some(date) incorrectly skipped every future reservation during
@@ -633,28 +660,36 @@ function planTrip(dataset,options){
    const e={type,poi_id:p.id,start_min:start,end_min:start+d,price_cny:cost.get(p.id),matched_interests:x.interests.filter(c=>p.categories.includes(c)),reason:type==='meal'?'Питание по минимальному дополнительному времени вдоль маршрута.':(required.has(p.id)?'Обязательное место. ':'')+(p.categories.some(c=>x.primary.includes(c))?'Главный интерес. ':'Дополнительный интерес. ')+'Проверены часы, группа, бюджет и переход.',...(!travel.planned_minutes?wait:{})};if(kind)e.meal_kind=kind;events.push(e);now=e.end_min;spent+=cost.get(p.id)+travel.transport_cost_cny;position=p;used.add(p.id);(type==='meal'?meal_ids:visit_ids).push(p.id);
   }
   function meal(slot,next){if(skipMeals)return false;const anchor=position||next||shortlist[0]||food[0];if(!anchor)return false;const pool=unique(nearby(anchor).concat(next?nearby(next):[],anchors[day]?nearby(anchors[day]):[])),picks=[];const remainingMeals=reservedMealCost(day,slotIndex+1);
+   const earliest=mealEarliest(slot);
    const remainingTickets=sum(sequence.filter(p=>!used.has(p.id)).map(p=>cost.get(p.id)));
+   const fitsHours=p=>{
+    const opening=available.get(p.id)[day],start=Math.max(now,earliest,opening.open);
+    return start<=slot.latest&&start+durations.get(p.id)<=Math.min(dayEnd,opening.close);
+   };
    const prospective=pool.filter(p=>planMealAllowed(p,slot.kind)&&!used.has(p.id)&&!required.has(p.id)&&!sequence.some(z=>z.id===p.id)&&available.get(p.id)[day].available&&
-    (!lowBudget||cost.get(p.id)<=Math.max(300*groupCount,budgetPerDay*.62))&&
-    (!lowBudget||spent+cost.get(p.id)<=Math.max(350*groupCount,budgetPerDay*1.25))&&
+    fitsHours(p)&&
+    (!lowBudget||cost.get(p.id)<=Math.max(localMoney(26.1)*groupCount,budgetPerDay*.62))&&
+    (!lowBudget||spent+cost.get(p.id)<=Math.max(localMoney(30.45)*groupCount,budgetPerDay*1.25))&&
     cost.get(p.id)+remainingTickets+remainingMeals<=left()+1e-7).map(p=>{
     // Paying 2,400 RUB for lunch should not beat a 450 RUB canteen simply
     // because the latter is a few streets farther away.
     const metres=(position?distance(position,p):0)+(next?distance(p,next):0);
-    const costRank=experienceBudget?mealPreference(p,slot.kind)*.8:cost.get(p.id)*(lowBudget?1.2:.14);
+    const costRank=experienceBudget?mealPreference(p,slot.kind)*.8:cost.get(p.id)*scoreRate*(lowBudget?1.2:.14);
     return {p,metres,rank:metres/10+costRank};
    }).sort((a,b)=>a.rank-b.rank||a.metres-b.metres||a.p.id.localeCompare(b.p.id)).map(({p})=>p);
    // The cheapest geographically reasonable fallback must remain testable.
    // Otherwise a long rich-venue list can consume all feasibility trials,
    // leaving the next day without a decent dinner after overspending today.
-   const testedFood=experienceBudget?unique(prospective.slice(0,7).concat(
+   const spendMore=mealStrategy==='spend_budget'&&!lowBudget;
+   const testedFood=spendMore?unique(prospective.slice(0,8).concat(
+     prospective.slice().sort((a,b)=>cost.get(b.id)-cost.get(a.id)).slice(0,5))):experienceBudget?unique(prospective.slice(0,7).concat(
      isFullMeal(slot.kind)?prospective.filter(p=>fullService(p,slot.kind)).slice(0,5):[],
      prospective.slice().sort((a,b)=>cost.get(a.id)-cost.get(b.id)||a.id.localeCompare(b.id)).slice(0,3),
      prospective.slice().sort((a,b)=>distance(anchor,a)-distance(anchor,b)||a.id.localeCompare(b.id)).slice(0,2))):prospective.slice(0,24);
-   for(let candidateIndex=0;candidateIndex<testedFood.length;candidateIndex++){if(!experienceBudget&&candidateIndex>=8&&picks.length)break;const p=testedFood[candidateIndex];metrics.food_candidates++;const f=available.get(p.id)[day];const allowance=left()-cost.get(p.id)-remainingTickets-remainingMeals;
+   for(let candidateIndex=0;candidateIndex<testedFood.length;candidateIndex++){if(!spendMore&&!experienceBudget&&candidateIndex>=8&&picks.length)break;const p=testedFood[candidateIndex];metrics.food_candidates++;const f=available.get(p.id)[day];const allowance=left()-cost.get(p.id)-remainingTickets-remainingMeals;
     // Delay departure rather than inventing a rest event. Re-route at the exact
     // delayed departure so graph service windows cannot be crossed silently.
-    const earliest=mealEarliest(slot);let depart=now,t=leg(position,p,day,depart,allowance);if(!t)continue;let start=Math.max(now+t.planned_minutes,earliest,f.open);
+    let depart=now,t=leg(position,p,day,depart,allowance);if(!t)continue;let start=Math.max(now+t.planned_minutes,earliest,f.open);
     if(start>now+t.planned_minutes){depart=start-t.planned_minutes;t=leg(position,p,day,depart,allowance);if(!t)continue;start=depart+t.planned_minutes;}
     const finish=start+durations.get(p.id);if(start<earliest||start<f.open||start>slot.latest||finish>f.close||finish>dayEnd)continue;
     const onward=next?leg(p,next,day,finish,allowance-t.transport_cost_cny):null;if(next&&!onward)continue;
@@ -666,18 +701,28 @@ function planTrip(dataset,options){
     if(detour>45)continue;
     const earlyMealPenalty=mealStrategy==='early_meals'?(start-earliest)*(slot.kind==='lunch'?6:2):0;
     const foodPreference=experienceBudget?mealPreference(p,slot.kind):
-      cost.get(p.id)*(lowBudget?1.4:x.currency==='RUB'?.28:.08)-(p.rating||0)*2;
+      cost.get(p.id)*scoreRate*(lowBudget?1.4:x.compact?.28:.08)-(p.rating||0)*2;
     // Keep similar comfort across all days. A high-budget trip should not
     // spend its food allowance on lavish breakfasts in early days and leave
     // the last evening with only fast food. The daily share is a *soft* cap:
     // expensive mandatory tickets or lack of options can still exceed it.
     const estimatedDayCommitment=spent+cost.get(p.id)+remainingTickets+remainingMeals+t.transport_cost_cny;
     const fairSharePenalty=experienceBudget&&x.days.length>1?
-      Math.max(0,estimatedDayCommitment-budgetPerDay*1.04)*.55:0;
+      Math.max(0,estimatedDayCommitment-budgetPerDay*1.04)*scoreRate*.55:0;
     const wait=start-now-t.planned_minutes;
     picks.push({p,t,start,detour,wait,score:detour*(experienceBudget?8:12)+Math.abs(start-slot.target)*.04+foodPreference+fairSharePenalty-Math.min(2,Math.log2(1+(p.review_count||0))*.1)+(anchored?anchorPenalty(p,day)*.22:0)+((anchored||dataset.compact_waits)?waitingPenalty(wait)*1.5:0)+earlyMealPenalty});
    }
    picks.sort((a,b)=>a.score-b.score||a.p.id.localeCompare(b.p.id));if(!picks.length)return false;
+   if(spendMore){
+    const base=picks[0];
+    const mealBudget=Math.max(cost.get(base.p.id),Math.max(0,budgetPerDay-spent-remainingTickets-remainingMeals));
+    const upgrades=picks.filter(choice=>choice.detour<=base.detour+8&&choice.wait<=base.wait+15&&
+      (!fullService(base.p,slot.kind)||fullService(choice.p,slot.kind))&&
+      (choice.p.rating||0)>=(base.p.rating||0)-.5&&cost.get(choice.p.id)<=mealBudget+1e-7);
+    upgrades.sort((a,b)=>cost.get(b.p.id)-cost.get(a.p.id)||a.score-b.score);
+    const meal=upgrades[0]||base;
+    add(meal.p,'meal',meal.t,meal.start,slot.kind);return true;
+   }
    const fallback=picks[0];
    const betterDining=experienceBudget&&isFullMeal(slot.kind)&&picks.find(choice=>
     fullService(choice.p,slot.kind)&&(highBudget||
@@ -685,10 +730,14 @@ function planTrip(dataset,options){
    const best=betterDining||fallback;
    add(best.p,'meal',best.t,best.start,slot.kind);return true;
   }
-  // Breakfast is the first *stop* when it is in the route, not a meal
-  // inserted after the first museum. If it cannot be afforded or opened in
-  // time, report a missed breakfast instead of inventing a late breakfast.
-  if(slots[0]?.kind==='breakfast'){
+  // Schedule breakfast first unless an early required visit would otherwise
+  // become impossible and there is still time to eat inside its meal window.
+  const first=sequence[0];
+  const firstHours=first&&available.get(first.id)[day];
+  const earlyRequiredVisit=!x.compact&&slots[0]?.kind==='breakfast'&&first?.kind==='attraction'&&
+   required.has(first.id)&&Math.max(dayStart,firstHours.open)+durations.get(first.id)<=slots[0].latest&&
+   firstHours.close<dayStart+50+durations.get(first.id);
+  if(slots[0]?.kind==='breakfast'&&!earlyRequiredVisit){
    const first=sequence[0],firstIsBreakfast=first?.kind==='restaurant'&&
     mealAllowed(first,'breakfast')&&available.get(first.id)?.[day]?.available&&
     Math.max(dayStart,slots[0].earliest,available.get(first.id)[day].open)<=slots[0].latest;
@@ -696,6 +745,7 @@ function planTrip(dataset,options){
   }
   for(let index=0;index<sequence.length;index++){const p=sequence[index],f=available.get(p.id)?.[day];if(!f?.available||!allowed(p)||used.has(p.id))return null;
    while(slotIndex<slots.length){const s=slots[slotIndex],trial=leg(position,p,day,now,left()-cost.get(p.id)),visitStart=trial?Math.max(now+trial.planned_minutes,f.open):Infinity;const visitEnd=visitStart+durations.get(p.id);
+    if(index===0&&earlyRequiredVisit&&s.kind==='breakfast')break;
     // A required restaurant replaces the matching meal, but must not swallow
     // an earlier meal window merely because it opens much later in the day.
     if(p.kind==='restaurant'&&planMealAllowed(p,s.kind)&&visitStart>=mealEarliest(s)&&visitStart<=s.latest)break;
@@ -713,7 +763,7 @@ function planTrip(dataset,options){
   }
   while(slotIndex<slots.length){if(!meal(slots[slotIndex],null))missed++;slotIndex++;}
   const actualStops=events.filter(e=>e.poi_id);
-  if(actualStops.some(e=>e.meal_kind==='breakfast')&&actualStops[0]?.meal_kind!=='breakfast')return null;
+  if(!earlyRequiredVisit&&actualStops.some(e=>e.meal_kind==='breakfast')&&actualStops[0]?.meal_kind!=='breakfast')return null;
   if(spent+otherCost>x.budget+1e-7)return null;
   compactScheduleWaits(events,day);
   const crossings=events.filter(e=>e.type==='travel'&&x.byId.get(e.from_poi_id)?.river_bank&&x.byId.get(e.to_poi_id)?.river_bank&&x.byId.get(e.from_poi_id).river_bank!==x.byId.get(e.to_poi_id).river_bank).length;
@@ -735,7 +785,7 @@ function planTrip(dataset,options){
    preferencePenalty+=sum(events.map(e=>waitingPenalty(e.wait_before_min||0)))*(dataset.compact_waits?7:2.5);
    if(anchors[day]&&sequence.length)preferencePenalty-=190;
   }
-  if(dataset.compact_waits){
+  {
    const dayMinutes=dayEnd-dayStart;
    const active=sum(events.filter(event=>event.type==='visit'||event.type==='travel')
                           .map(event=>event.end_min-event.start_min));
@@ -750,7 +800,10 @@ function planTrip(dataset,options){
   const fullServiceCount=fullMeals.filter(event=>fullService(x.byId.get(event.poi_id),event.meal_kind)).length;
   return {date:x.days[day],sequence,events,visit_ids,meal_ids,cost:round(spent),missed,fullMealsMissed,fullServiceCount,travel:sum(events.filter(e=>e.type==='travel').map(e=>e.planned_minutes)),idle:sum(events.map(e=>e.wait_before_min||0)),active:sum(events.map(e=>e.end_min-e.start_min)),crossings,preferencePenalty};
  }
- function schedule(sequence,day,otherPlans=[],pendingRequired=[]){return scheduleAttempt(sequence,day,otherPlans,pendingRequired)||scheduleAttempt(sequence,day,otherPlans,pendingRequired,true);}
+ function schedule(sequence,day,otherPlans=[],pendingRequired=[],paceLimit=PACES[x.pace].max){
+  return scheduleAttempt(sequence,day,otherPlans,pendingRequired,false,'route',paceLimit)||
+   scheduleAttempt(sequence,day,otherPlans,pendingRequired,true,'route',paceLimit);
+ }
  const blank=day=>({date:x.days[day],sequence:[],events:[],visit_ids:[],meal_ids:[],cost:0,missed:slotsByDay[day].length,
   fullMealsMissed:slotsByDay[day].filter(slot=>isFullMeal(slot.kind)).length,fullServiceCount:0,travel:0});
  // Prefer a single visit to a neighborhood when the user selected several
@@ -768,14 +821,14 @@ function planTrip(dataset,options){
   // An affordable visit in an empty day is worth more than adding a fourth
   // attraction to a day already containing three. This is not a hard visit
   // quota: an objectively impossible day remains partial with an explanation.
-  const balancedCoverage=x.currency==='RUB'?sum(plans.map(plan=>{
+  const balancedCoverage=x.compact?sum(plans.map(plan=>{
    const n=plan.visit_ids.length;
    const first=lowBudget?17000:9500;
    return n>0?first+(n>1?3800:0)+(n>2?1300:0)+
     (x.pace!=='relaxed'&&n>3?1100:0)+(x.pace!=='relaxed'&&n>4?750:0):0;
   })):0;
-  const overBudgetDay=lowBudget?sum(plans.map(p=>Math.max(0,p.cost-budgetPerDay*1.30)))*.5:0;
-  const unnecessaryTravel=x.currency==='RUB'?sum(plans.flatMap(p=>p.events||[]).filter(e=>e.type==='travel').map(e=>{
+  const overBudgetDay=lowBudget?sum(plans.map(p=>Math.max(0,p.cost-budgetPerDay*1.30)))*scoreRate*.5:0;
+  const unnecessaryTravel=x.compact?sum(plans.flatMap(p=>p.events||[]).filter(e=>e.type==='travel').map(e=>{
    const from=x.byId.get(e.from_poi_id),to=x.byId.get(e.to_poi_id);
    if(!from||!to)return 0;
    const direct=distance(from,to),routed=Number.isFinite(e.distance_m)?e.distance_m:direct;
@@ -783,27 +836,31 @@ function planTrip(dataset,options){
    // invalidating valid routed transfers; only distrust *large* excesses.
    const ratio=direct>150?routed/direct:1;
    return Math.max(0,ratio-2.2)*Math.min(95,e.planned_minutes*2)+
-    (e.mode==='taxi'?e.transport_cost_cny*(lowBudget?.22:.045):0);
+    (e.mode==='taxi'?e.transport_cost_cny*scoreRate*(lowBudget?.22:.045):0);
   })):0;
   const imbalance=dataset.compact_waits?sum(plans.map(plan=>Math.min(180,Math.abs((plan.active||0)-meanActive))**2/120)):0;
   const diningValue=experienceBudget?sum(plans.flatMap(p=>p.events||[])
     .filter(e=>e.type==='meal'&&e.meal_kind&&e.meal_kind!=='snack')
     .map(e=>{const restaurant=x.byId.get(e.poi_id);
       return restaurant?mealExperience(restaurant,e.meal_kind)*12-
-        Math.abs(cost.get(restaurant.id)/groupCount-(diningTargets[e.meal_kind]||0))*.07:0;})):0;
-  const requestedPenalty=x.routePriority==='cost'?sumCost(plans)*.7:x.routePriority==='balanced'?0:
-   sum(plans.flatMap(p=>p.events.filter(e=>e.type==='travel').map(e=>priorityPenalty(x.routePriority,e))))*9;
-  const plannedEvents=plans.flatMap(p=>p.events);
+        Math.abs(cost.get(restaurant.id)/groupCount-(diningTargets[e.meal_kind]||0))*scoreRate*.07:0;})):0;
+  const requestedPenalty=x.routePriority==='cost'?sumCost(plans)*scoreRate*.7:x.routePriority==='balanced'?0:
+   sum(plans.flatMap(p=>p.events.filter(e=>e.type==='travel').map(e=>priorityPenalty(x.routePriority,e,scoreRate))))*9;
   const longWaitPenalty=dataset.compact_waits?sum(plans.flatMap(p=>p.events.slice(1).map(
    (event,i)=>Math.max(0,event.start_min-p.events[i].end_min-60))))*22:0;
-  const usefulSpending=sum(plannedEvents.filter(e=>e.type==='meal'||e.type==='visit'&&e.matched_interests?.length)
-   .map(e=>e.price_cny));
-  const budgetUse=x.currency==='RUB'&&x.routePriority==='balanced'
-   ?Math.min(usefulSpending/groupCount,9000*x.days.length,Math.max(0,x.budget*.9-sum(plannedEvents.filter(e=>e.type==='travel')
-     .map(e=>e.transport_cost_cny)))/groupCount)*.16:0;
+  let budgetUse=0;
+  if(x.compact&&x.routePriority==='balanced'){
+   let usefulSpending=0,transportSpending=0;
+   for(const plan of plans)for(const e of plan.events){
+    if(e.type==='travel')transportSpending+=e.transport_cost_cny;
+    if(e.type==='meal'||e.type==='visit'&&e.matched_interests?.length)usefulSpending+=e.price_cny;
+   }
+   budgetUse=Math.min(usefulSpending/groupCount,localMoney(783)*x.days.length,
+    Math.max(0,x.budget*.9-transportSpending)/groupCount)*scoreRate*.16;
+  }
   // A full lunch or dinner outranks optional sightseeing. Required visits,
   // accessibility, time windows and the total spending cap remain protected.
-  const fullMealPriority=x.currency==='RUB'?-sum(plans.map(p=>p.fullMealsMissed))*140000+
+  const fullMealPriority=x.compact?-sum(plans.map(p=>p.fullMealsMissed))*140000+
    (experienceBudget?sum(plans.map(p=>p.fullServiceCount))*55000:0):0;
   return fullMealPriority+diningValue+budgetUse+balancedCoverage-overBudgetDay-unnecessaryTravel-requestedPenalty-longWaitPenalty+visited.filter(p=>required.has(p.id)).length*1e7-plans.reduce((s,p)=>s+p.missed,0)*(lowBudget?12000:20000)+x.primary.filter(c=>c!=='cafes'&&covered.has(c)).length*12000+x.secondary.filter(c=>c!=='cafes'&&covered.has(c)).length*3000+sum(visited.map(utility))-sum(plans.map(p=>p.travel))*9-sum(plans.map(p=>p.sequence.length*p.sequence.length))*65-sum(plans.map(p=>p.idle||0))*.5-sum(plans.map(p=>p.crossings||0))*.1-sum(plans.map(p=>p.preferencePenalty||0))-imbalance;};
  function insertions(plans,p,pending){const results=[];let dayOrder=x.days.map((_,i)=>i);if(!required.has(p.id)&&dayOrder.length>3)dayOrder.sort((a,b)=>{const proxy=i=>plans[i].sequence.length*1200+(plans[i].sequence.length?Math.min(...plans[i].sequence.map(z=>distance(z,p))):0);return proxy(a)-proxy(b)||a-b;}).splice(3);
@@ -812,9 +869,9 @@ function planTrip(dataset,options){
    for(const pos of positions){const seq=old.sequence.slice();seq.splice(pos,0,p);const candidate=schedule(seq,day,other,pending);if(candidate){const moved=plans.slice();moved[day]=candidate;results.push(moved);}}
   }return results;
  }
- function optionalMoves(plans,p,coverage){const out=[];for(let day=0;day<plans.length;day++){if(!available.get(p.id)?.[day]?.available)continue;const seq=plans[day].sequence;for(let pos=0;pos<=seq.length;pos++){const detour=insertionProxy(seq,p,pos),emptyBonus=seq.length?0:plans[day].missed*20000+(anchors[day]?190:0);out.push({p,day,pos,priority:utility(p)+coverage*2000+emptyBonus-detour*9-65*(2*seq.length+1)-anchorPenalty(p,day)-(lowBudget?cost.get(p.id)*.9:0)});}}return out;}
+ function optionalMoves(plans,p,coverage){const out=[];for(let day=0;day<plans.length;day++){if(!available.get(p.id)?.[day]?.available)continue;const seq=plans[day].sequence;for(let pos=0;pos<=seq.length;pos++){const detour=insertionProxy(seq,p,pos),emptyBonus=seq.length?0:plans[day].missed*20000+(anchors[day]?190:0);out.push({p,day,pos,priority:utility(p)+coverage*2000+emptyBonus-detour*9-65*(2*seq.length+1)-anchorPenalty(p,day)-(lowBudget?cost.get(p.id)*scoreRate*.9:0)});}}return out;}
  function applyMove(plans,move){const seq=plans[move.day].sequence.slice();seq.splice(move.pos,0,move.p);const candidate=schedule(seq,move.day,plans.filter((_,i)=>i!==move.day),[]);
-  if(!candidate||x.currency==='RUB'&&(candidate.fullMealsMissed>plans[move.day].fullMealsMissed||
+  if(!candidate||x.compact&&(candidate.fullMealsMissed>plans[move.day].fullMealsMissed||
       experienceBudget&&candidate.fullServiceCount<plans[move.day].fullServiceCount))return null;
   const moved=plans.slice();moved[move.day]=candidate;return moved;}
  let beam=[x.days.map((_,i)=>blank(i))];const mandatory=shortlist.filter(p=>required.has(p.id));
@@ -833,7 +890,7 @@ function planTrip(dataset,options){
  // Spatial seeds plus category reserve. Each round evaluates bounded alternative
  // insertions and chooses the best whole-trip move, rather than filling day 1.
  for(let roundIndex=0;roundIndex<Math.max(40,4*x.days.length)&&!metrics.search_limited&&
-      metrics.evaluations<MAX_EVALUATIONS-(x.currency==='RUB'&&dataset.compact_waits?1600:0);roundIndex++){
+      metrics.evaluations<MAX_EVALUATIONS-(x.compact?1600:0);roundIndex++){
   let best=null,bestValue=value;
   const uncovered=x.primary.concat(x.secondary).filter(c=>c!=='cafes'&&!plans.some(d=>d.sequence.some(p=>p.categories.includes(c))));
   const visited=anchored?[]:plans.flatMap(d=>d.sequence);
@@ -951,7 +1008,7 @@ function planTrip(dataset,options){
  }
  // Last-resort budget-aware recovery for a completely empty Moscow day.
  // Test the actual schedule, prices and transport; never insert a fake visit.
- if(x.currency==='RUB'){
+ if(x.compact){
   for(let day=0;day<plans.length&&!metrics.search_limited;day++){
    if(plans[day].visit_ids.length||x.day_windows[day].end-x.day_windows[day].start<120)continue;
    const others=plans.filter((_,i)=>i!==day),occupied=new Set(others.flatMap(p=>p.visit_ids.concat(p.meal_ids)));
@@ -972,7 +1029,7 @@ function planTrip(dataset,options){
  // Every candidate uses schedule(), which includes actual directed legs, opening
  // hours, meal windows and the remaining multi-day budget. There are no fake
  // visits, zero-cost assumptions or additions made solely for the display.
- if(x.currency==='RUB'&&dataset.compact_waits){
+ if(x.compact){
   const visitTime=plan=>sum(plan.events.filter(e=>e.type==='visit').map(e=>e.end_min-e.start_min));
   const endTime=(plan,day)=>plan.events.at(-1)?.end_min??x.day_windows[day].start;
   const maxGap=plan=>Math.max(0,...plan.events.slice(1).map((e,i)=>e.start_min-plan.events[i].end_min));
@@ -993,7 +1050,8 @@ function planTrip(dataset,options){
     const target=x.pace==='relaxed'?2:x.pace==='balanced'?4:5;
     const original=plans[day],late=window.end-endTime(original,day);
     const beforeGap=maxGap(original);
-    const atPaceLimit=original.visit_ids.length>=(x.pace==='relaxed'?4:x.pace==='balanced'?9:12);
+    const gapRepairLimit=({relaxed:4,balanced:9,intensive:12})[x.pace];
+    const atPaceLimit=original.visit_ids.length>=gapRepairLimit;
     if(late<85&&beforeGap<=60&&original.visit_ids.length>=target||atPaceLimit&&beforeGap<=60)continue;
     const others=plans.filter((_,j)=>j!==day),occupied=new Set(others.flatMap(d=>d.visit_ids.concat(d.meal_ids)).concat(original.visit_ids,original.meal_ids));
     const lastEvent=original.events.findLast(e=>e.poi_id),lastStop=lastEvent&&x.byId.get(lastEvent.poi_id);
@@ -1020,7 +1078,7 @@ function planTrip(dataset,options){
       const begin=Math.max(gap.start+into,f.open);
       return begin+durations.get(p.id)<=f.close&&begin+durations.get(p.id)+out<=gap.end?into+out:Infinity;
      }));
-     const affordable=lowBudget?cost.get(p.id)*.16:cost.get(p.id)*.025;
+     const affordable=cost.get(p.id)*scoreRate*(lowBudget?.16:.025);
      const eveningBonus=end>=Math.min(window.end,18*60)?-35:0;
      return Math.min(near*6,gapDetour*6-175)+affordable+anchorPenalty(p,day)*.25+eveningBonus-
        x.primary.filter(c=>p.categories.includes(c)).length*85;
@@ -1039,10 +1097,10 @@ function planTrip(dataset,options){
      for(const pos of positions){
       if(metrics.search_limited)break;
       const proposed=seq.slice();proposed.splice(pos,0,p);
-      let revised=schedule(proposed,day,others,[]);
+      let revised=schedule(proposed,day,others,[],gapRepairLimit);
       if(beforeGap>60&&gapPositions.includes(pos)&&(!revised||maxGap(revised)>60)){
        for(const strategy of ['early_meals','visit_first']){
-        const timed=scheduleAttempt(proposed,day,others,[],false,strategy);
+        const timed=scheduleAttempt(proposed,day,others,[],false,strategy,gapRepairLimit);
         if(timed&&(!revised||timed.missed<revised.missed||timed.missed===revised.missed&&maxGap(timed)<maxGap(revised)))revised=timed;
        }
       }
@@ -1070,7 +1128,7 @@ function planTrip(dataset,options){
   }
  }
  for(let i=0;i<plans.length;i++)if(!plans[i].sequence.length)plans[i]=schedule([],i,plans.filter((_,j)=>j!==i),[])||plans[i];
- if(x.currency==='RUB'){
+ if(x.compact){
   // Recheck days still missing a suitable meal. Trade an optional stop for
   // an earlier lunch/dinner before accepting an incomplete day.
   for(let day=0;day<plans.length&&!metrics.search_limited;day++){
@@ -1093,6 +1151,78 @@ function planTrip(dataset,options){
    plans[day]=best;
   }
  }
+ // Improve budget use with a bounded pass over suitable meals and paid
+ // alternatives. The normal scheduler rechecks hours, fares and reserves.
+ const usefulCost=plan=>sum(plan.events.filter(e=>e.type==='meal'||e.type==='visit'&&e.matched_interests?.length)
+  .map(e=>e.price_cny));
+ const budgetTarget=x.budget*.95;
+ let improvedThisPass=false;
+ for(let attempt=0;attempt<2*plans.length&&x.routePriority!=='cost'&&
+     !metrics.search_limited&&sumCost(plans)<budgetTarget;attempt++){
+  const day=attempt%plans.length;
+  if(attempt&&day===0){
+   if(!improvedThisPass)break;
+   improvedThisPass=false;
+  }
+  const original=plans[day];
+  const others=plans.filter((_,i)=>i!==day);
+  const remaining=x.budget-sumCost(plans);
+  const occupied=new Set(plans.flatMap(plan=>plan.visit_ids.concat(plan.meal_ids)));
+  const proposals=[];
+  for(const [index,current] of original.sequence.entries()){
+   if(required.has(current.id)||current.kind!=='attraction')continue;
+   const interests=x.interests.filter(c=>current.categories.includes(c));
+   if(!interests.length)continue;
+   const uniqueInterests=interests.filter(category=>category!=='cafes'&&
+    !plans.some(plan=>plan.sequence.some(p=>p!==current&&p.categories.includes(category))));
+   for(const candidate of matching){
+    const extra=cost.get(candidate.id)-cost.get(current.id);
+    if(candidate.kind!=='attraction'||occupied.has(candidate.id)||extra<=0||extra>remaining||
+       !available.get(candidate.id)[day].available||distance(current,candidate)>1500||
+       !interests.some(c=>candidate.categories.includes(c))||!uniqueInterests.every(c=>candidate.categories.includes(c))||
+       (candidate.rating||0)<(current.rating||0)-.5)continue;
+    proposals.push({index,candidate,extra});
+   }
+  }
+  proposals.sort((a,b)=>b.extra-a.extra||a.candidate.id.localeCompare(b.candidate.id));
+  const alternatives=[original.sequence,...proposals.slice(0,4).map(({index,candidate})=>
+   original.sequence.map((p,i)=>i===index?candidate:p))];
+  if(original.visit_ids.length>0&&original.visit_ids.length<PACES[x.pace].target){
+   const additions=[];
+   for(const candidate of matching){
+    const price=cost.get(candidate.id);
+    if(candidate.kind!=='attraction'||occupied.has(candidate.id)||price<=0||price>remaining||
+       !available.get(candidate.id)[day].available||!x.interests.some(c=>candidate.categories.includes(c)))continue;
+    const distances=original.sequence.map(p=>distance(p,candidate));
+    const nearest=Math.min(...distances);
+    if(nearest<=1500)additions.push({candidate,position:distances.indexOf(nearest)+1,price,nearest});
+   }
+   additions.sort((a,b)=>b.price-a.price||a.nearest-b.nearest||a.candidate.id.localeCompare(b.candidate.id));
+   for(const {candidate,position} of additions.slice(0,2)){
+    const sequence=original.sequence.slice();
+    sequence.splice(position,0,candidate);
+    alternatives.push(sequence);
+   }
+  }
+  const elapsed=plan=>plan.events.length?plan.events.at(-1).end_min-plan.events[0].start_min:0;
+  const priorityCost=plan=>sum(plan.events.filter(e=>e.type==='travel')
+   .map(e=>priorityPenalty(x.routePriority,e,scoreRate)));
+  let best=original;
+  for(const sequence of alternatives){
+   if(sequence===original.sequence&&lowBudget)continue;
+   const trial=scheduleAttempt(sequence,day,others,[],false,'spend_budget');
+   if(!trial||trial.cost<=best.cost||usefulCost(trial)<=usefulCost(best)||
+      trial.missed>original.missed||trial.fullMealsMissed>original.fullMealsMissed||
+      trial.fullServiceCount<original.fullServiceCount||trial.visit_ids.length<original.visit_ids.length||
+      trial.travel>original.travel+10||elapsed(trial)>elapsed(original)+30||
+      priorityCost(trial)>priorityCost(original)||
+      trial.idle>(original.idle||0)+15||sumCost(others)+trial.cost>x.budget+1e-7)continue;
+   best=trial;
+   if(sumCost(others)+best.cost>=budgetTarget)break;
+  }
+  plans[day]=best;
+  improvedThisPass||=best!==original;
+ }
  const days=plans.map((p,i)=>{
   const warnings=p.missed?['Не все приёмы пищи удалось разместить рядом с выбранными достопримечательностями в допустимые часы и бюджет.']:[];
   if(experienceBudget&&p.fullServiceCount+p.fullMealsMissed<slotsByDay[i].filter(slot=>isFullMeal(slot.kind)).length)
@@ -1108,12 +1238,13 @@ function planTrip(dataset,options){
  const reasons=[];for(const id of x.required){const p=x.byId.get(id),fs=available.get(id);if(!suitable(p,x.group))reasons.push('Обязательное место «'+p.name+'» не подходит заданному составу группы по признакам каталога.');else if(!allowed(p))reasons.push('Для обязательного места «'+p.name+'» нет допустимой цены для расчёта бюджета.');if(!fs.some(f=>f.available))reasons.push('Обязательное место «'+p.name+'» закрыто или вне сезона во все выбранные даты: '+x.days.join(', ')+'.');else if(!fs.some((f,i)=>f.available&&Math.max(x.day_windows[i].start,f.open)+durations.get(id)<=Math.min(x.day_windows[i].end,f.close)))reasons.push('Для обязательного места «'+p.name+'» требуется '+durations.get(id)+' мин; ни в один выбранный день окно работы не пересекается с дневным интервалом на достаточную длительность.');}
  const requiredTickets=sum(x.required.map(id=>cost.get(id)));if(requiredTickets>x.budget)reasons.push('Обязательные билеты и выбранные обязательные заведения для всей группы стоят не менее '+round(requiredTickets)+' '+x.currency+', бюджет '+x.budget+' '+x.currency+'; даже без транспорта и остального питания бюджет недостаточен.');if(mandatoryMinutes>availableMinutes)reasons.push('На обязательные посещения требуется '+mandatoryMinutes+' мин, доступно '+availableMinutes+' мин за все дни; даже без транспорта времени недостаточно.');const impossible=reasons.length>0;
  const warnings=['Демонстрационная модель: цены, часы, рейтинги и сезонность синтетические. Дорожные оценки и модельные времена транспорта не являются подтверждённым расписанием.',...reasons];if(metrics.search_limited)warnings.push('Достигнут детерминированный лимит '+MAX_EVALUATIONS+' проверок расписаний. Сохранён лучший найденный маршрут; полнота поиска не гарантируется.');
- if(x.transport==='transit')warnings.push('В режиме общественного транспорта короткие местные переходы могут быть пешком: до '+(x.group.senior||x.group.child?1200:1800)+' м по прямой. Дорожная доступность оценочная, источник указан у каждого перехода.');
+ if(x.transport==='transit')warnings.push('В режиме общественного транспорта короткие местные переходы могут быть пешком: до '+connectorLimit(x,legModes)+' м по прямой. Дорожная доступность оценочная, источник указан у каждого перехода.');
  if(sum(mealMinimums.map(row=>sum(row)))>x.budget)warnings.push('Бюджет '+x.budget+' '+x.currency+' ниже минимальной оценки подходящего питания для всей группы ('+round(sum(mealMinimums.map(row=>sum(row))))+' '+x.currency+'). Сохранены доступные посещения по интересам; полное питание не обеспечено.');
  if(unplaced.length)warnings.push('Не размещены обязательные места: '+unplaced.map(id=>x.byId.get(id).name).join(', ')+(impossible?'. Выше указан подтверждённый конфликт в пределах исходной модели данных.':'. Проверены альтернативные дни и порядки; ограниченный поиск не доказывает невозможность.'));if(uncovered.length)warnings.push('Не представлены интересы: '+uncovered.map(c=>LABELS[c]).join(', ')+'.');if(plans.some(p=>p.missed))warnings.push('Завтрак, Обед или Ужин: не все необходимые приёмы пищи найдены в заданных условиях.');
  if(lowBudget&&days.some(d=>!d.visit_ids.length))warnings.push('Некоторые дни остаются без посещений: проверенный ограниченный набор альтернатив не позволил соблюсти одновременно бюджет, часы и доступные переходы. Это не доказательство отсутствия бесплатных мест во всей Москве.');
+ if(!impossible&&x.routePriority!=='cost'&&x.budget>0&&spent<budgetTarget)warnings.push('После проверки вариантов по темпу, часам работы и интересам осталась часть бюджета.');
  if(lowBudget&&days.some(d=>d.visit_ids.length)&&x.primary.some(c=>!covered.has(c)))warnings.push('Из-за малого бюджета некоторые посещения заменены более доступными категориями, которые не совпадают с основными интересами.');
- return {schema_version:'shanghai-demo-v1',model_version:'bounded-joint-insertion-v5',status:impossible?'infeasible':(visits.length||cafesOnly&&meals.length)&&Object.entries(checks).every(([k,v])=>k==='no_gaps'||v==='passed')?'demo':'partial',days,selected_ids:used,warnings:warnings.concat(days.flatMap(d=>d.warnings)),ranking:rankPois(dataset,options),checks,unplaced_required_ids:unplaced,uncovered_interests:uncovered,summary:{total_cost_cny:spent,budget_cny:x.budget,visit_count:visits.length,meal_count:meals.length,planned_travel_minutes:sum(legs.map(e=>e.planned_minutes)),estimated_travel_minutes:sum(legs.map(e=>e.base_minutes)),transport_cost_cny:round(sum(legs.map(e=>e.transport_cost_cny))),covered_interests:[...covered],days_count:days.length,group:x.group,transport_mode:x.transport,synthetic_data:true,first_last_poi:true,skipped_filters:{},daily_visits:days.map(d=>d.visit_ids.length),osm_legs:legs.filter(e=>e.source==='OSM_OSRM').length,stage1_selected_ids:shortlist.map(p=>p.id),stage1_count:shortlist.length,clusters:plans.map(p=>({date:p.date,ids:p.visit_ids,geographic_optimization:{method:'validated_bounded_insertion_2opt',basis:'buffered_transport_time'}})),required_total:x.required.length,required_placed:x.required.length-unplaced.length,meal_repair_count:0,optimizer:metrics}};
+ return {schema_version:'shanghai-demo-v1',model_version:'bounded-joint-insertion-v5',status:impossible?'infeasible':(visits.length||cafesOnly&&meals.length)&&Object.entries(checks).every(([k,v])=>k==='no_gaps'||v==='passed')?'demo':'partial',days,selected_ids:used,warnings:warnings.concat(days.flatMap(d=>d.warnings)),ranking:rankNormalizedPois(x,available),checks,unplaced_required_ids:unplaced,uncovered_interests:uncovered,summary:{total_cost_cny:spent,budget_cny:x.budget,visit_count:visits.length,meal_count:meals.length,planned_travel_minutes:sum(legs.map(e=>e.planned_minutes)),estimated_travel_minutes:sum(legs.map(e=>e.base_minutes)),transport_cost_cny:round(sum(legs.map(e=>e.transport_cost_cny))),covered_interests:[...covered],days_count:days.length,group:x.group,transport_mode:x.transport,synthetic_data:true,first_last_poi:true,skipped_filters:{},daily_visits:days.map(d=>d.visit_ids.length),osm_legs:legs.filter(e=>e.source==='OSM_OSRM').length,stage1_selected_ids:shortlist.map(p=>p.id),stage1_count:shortlist.length,clusters:plans.map(p=>({date:p.date,ids:p.visit_ids,geographic_optimization:{method:'validated_bounded_insertion_2opt',basis:'buffered_transport_time'}})),required_total:x.required.length,required_placed:x.required.length-unplaced.length,meal_repair_count:0,optimizer:metrics}};
 }
 /* Fixed-sequence editing is an additional entry point of this same engine.
    It never calls planTrip and never reselects untouched visits or restaurants. */
@@ -1128,13 +1259,13 @@ function editSettings(options,date){
 }
 function editedLeg(x,settings,a,b,date,at,maxCost,policy='fastest'){
  const modes=selectedModes(settings);
- let values=modes.map(mode=>transportLeg(a,b,mode,x.group,date,x.osm_tables,x.transit_router,at,maxCost,x.leg_profiles)).filter(value=>allowedActualMode(value,settings));
- if(a&&!modes.includes('walk')&&distance(a,b)<=
-    (modes.length===1&&modes[0]==='taxi'?600:1000)){
-  const walk=transportLeg(a,b,'walk',x.group,date,x.osm_tables,null,at,maxCost,x.leg_profiles);
+ let values=modes.map(mode=>transportLeg(a,b,mode,x.group,date,x.osm_tables,x.transit_router,at,maxCost,x.leg_profiles,x.rate)).filter(value=>allowedActualMode(value,settings));
+ const maxConnector=connectorLimit(x,modes);
+ if(a&&maxConnector&&distance(a,b)<=maxConnector){
+  const walk=transportLeg(a,b,'walk',x.group,date,x.osm_tables,null,at,maxCost,x.leg_profiles,x.rate);
   if(walk)values.push({...walk,selection_reason:'short_local_walking_connector'});
  }
- values=preferNetworkLegs(values,x.currency);
+ values=preferNetworkLegs(values);
  const shortWalk=values.find(value=>value.mode==='walk'&&
    value.planned_minutes<=(x.group.senior?11:x.group.child?14:18));
   if(shortWalk)for(let i=values.length-1;i>=0;i--)
@@ -1155,7 +1286,7 @@ function flexibleVisitLimit(p,base,options,date){
  return Math.max(0,Math.min(60,base,venueCap-base));
 }
 function stretchVisitGaps(dataset,options,days,selected=null){
- if(dataset.currency!=='RUB'||!dataset.compact_waits)return days;
+ if(!dataset.compact_waits)return days;
  const x=normalize(dataset,options);
  for(const day of days){
   if(selected&&!selected.has(day.date))continue;
@@ -1232,7 +1363,7 @@ function validateEditedTrip(dataset,options,plan){
     const legacyWalk=settings.transport!=='walk'&&event.mode==='walk'&&distance(origin,target)<=850;
     const profile=event.leg_profile??event.mode;
     if((!allowedActualMode(event,settings)&&!legacyWalk)||(!modes.includes(profile)&&!legacyWalk)){transport=false;fail('INVALID_TRANSPORT_MODE',date);}
-    const expected=transportLeg(origin,target,profile,x.group,date,x.osm_tables,x.transit_router,event.start_min,Infinity,x.leg_profiles);
+    const expected=transportLeg(origin,target,profile,x.group,date,x.osm_tables,x.transit_router,event.start_min,Infinity,x.leg_profiles,x.rate);
     const distanceMatches=expected?.distance_m===null?event.distance_m===null:Number.isFinite(event.distance_m)&&event.distance_m>=0&&Math.abs(expected?.distance_m-event.distance_m)<=1;
     if(!expected||expected.mode!==event.mode||expected.leg_profile!==event.leg_profile||!Number.isFinite(event.transport_cost_cny)||!Number.isFinite(event.base_minutes)||!Number.isFinite(event.buffer_minutes)||!Number.isFinite(event.planned_minutes)||!distanceMatches||event.base_minutes<0||event.transport_cost_cny<0||expected.planned_minutes!==event.planned_minutes||event.end_min-event.start_min!==expected.planned_minutes||Math.abs(expected.transport_cost_cny-event.transport_cost_cny)>.011||Math.abs(expected.base_minutes-event.base_minutes)>.000001||Math.abs(expected.buffer_minutes-event.buffer_minutes)>.000001||expected.source!==event.source){transport=false;fail('INVALID_TRAVEL_COST_OR_DURATION',date);}
     pendingTravel=event;dayCost+=Number.isFinite(event.transport_cost_cny)?event.transport_cost_cny:0;continue;
@@ -1245,7 +1376,7 @@ function validateEditedTrip(dataset,options,plan){
    if(!suitable(p,x.group)){groups=false;fail('GROUP_UNSUITABLE',p.id);}
    const expectedPrice=groupPrice(p,x.group),expectedDuration=p.kind==='restaurant'?Math.max(50,Math.min(60,p.duration_minutes||50)):duration(p,settings.pace);
    const extra=event.extension_minutes===undefined?0:event.extension_minutes;
-   const validExtension=event.extension_minutes===undefined||x.currency==='RUB'&&dataset.compact_waits&&
+   const validExtension=event.extension_minutes===undefined||x.compact&&
     Number.isInteger(extra)&&extra>0&&extra<=flexibleVisitLimit(p,expectedDuration,options,date);
    if(!validExtension){time=false;fail('INVALID_VISIT_EXTENSION',p.id);}
    if(!Number.isFinite(expectedPrice)||!Number.isFinite(event.price_cny)||event.price_cny<0||Math.abs(event.price_cny-expectedPrice)>.011||event.end_min-event.start_min!==expectedDuration+(validExtension?extra:0)){prices=false;fail('INVALID_POI_PRICE_OR_DURATION',p.id);}dayCost+=expectedPrice;
@@ -1257,9 +1388,10 @@ function validateEditedTrip(dataset,options,plan){
    const visit=day.events.find(event=>event.type==='visit'&&event.poi_id===id);
    if(!visit||visit.start_min!==visitTime(pinned)){time=false;fail('VISIT_TIME_MISMATCH',id);}
   }
-  // Applies to existing snapshots and all assistant edits too; a breakfast
-  // after a visit is not a valid breakfast-first itinerary.
-  if(fullMeals.breakfast&&day.events.find(e=>e.poi_id)?.poi_id!==fullMeals.breakfast.poi_id){
+  const firstStop=day.events.find(e=>e.poi_id);
+  const earlyRequiredVisit=!x.compact&&firstStop?.type==='visit'&&x.required.includes(firstStop.poi_id)&&
+   flags(x.byId.get(firstStop.poi_id),date).close<start+50+firstStop.end_min-firstStop.start_min;
+  if(fullMeals.breakfast&&firstStop?.poi_id!==fullMeals.breakfast.poi_id&&!earlyRequiredVisit){
    spacing=false;fail('BREAKFAST_NOT_FIRST',date);
   }
   if(fullMeals.breakfast&&fullMeals.lunch&&fullMeals.lunch.start_min-fullMeals.breakfast.end_min<150){spacing=false;fail('BREAKFAST_LUNCH_INTERVAL',date);}
@@ -1294,7 +1426,7 @@ function scheduleSequences(dataset,options,editSpec){
   editRequire(Array.isArray(values)&&values.length<=80,'INVALID_SEQUENCE');entriesByDate[date]=values.map(value=>{const entry=typeof value==='string'?{...(originalById.get(value)||{}),poi_id:value}:editClone(value);editRequire(entry&&typeof entry.poi_id==='string'&&x.byId.has(entry.poi_id),'UNKNOWN_POI_ID');const p=x.byId.get(entry.poi_id);entry.type=p.kind==='restaurant'?'meal':'visit';if(entry.type==='meal')entry.meal_kind=entry.meal_kind||originalById.get(p.id)?.meal_kind||'snack';return entry;});
   // Upgrade old routes on the first edit: breakfast must precede all attractions.
   // Keep the original order among the remaining stops.
-  if(changed.has(date)){
+  if(changed.has(date)&&x.compact){
    const entries=entriesByDate[date],breakfast=entries.findIndex(e=>e.meal_kind==='breakfast');
    if(breakfast>0){const [first]=entries.splice(breakfast,1);entries.unshift(first);
     for(const entry of entries)delete entry.start_min;}
@@ -1307,7 +1439,7 @@ function scheduleSequences(dataset,options,editSpec){
    editRequire(entriesByDate[date].some(entry=>entry.type==='visit'&&entry.poi_id===id),'PINNED_VISIT_PROTECTED',id);
  let lastError,best=null,bestCost=Infinity;
  const attempts=[{policy:'fastest',keep:true},{policy:'fastest',keep:false},{policy:'cheapest',keep:true},{policy:'cheapest',keep:false}];
- if(x.currency==='RUB')attempts.splice(1,0,{policy:'fastest',keep:'new'},{policy:'cheapest',keep:'new'},
+ if(x.compact)attempts.splice(1,0,{policy:'fastest',keep:'new'},{policy:'cheapest',keep:'new'},
   {policy:'fastest',keep:'spread'});
  for(const attempt of attempts)try{
   const policy=attempt.policy;
@@ -1363,7 +1495,7 @@ function scheduleSequences(dataset,options,editSpec){
   }
   const plan=editedSummary(dataset,settingsOptions,base,days);
   const result={plan,options:settingsOptions,changed_days:x.days.filter(d=>changed.has(d)),operations:[]};
-  if(x.currency!=='RUB')return result;
+  if(!x.compact)return result;
   const edited=days.filter(day=>changed.has(day.date));
   const gaps=edited.flatMap(day=>day.events.slice(1).map((event,i)=>event.start_min-day.events[i].end_min));
   const drift=sum(edited.flatMap(day=>{
@@ -1395,7 +1527,7 @@ function editTrip(dataset,options,basePlan,operations){
  const locate=(state,id)=>{editRequire(typeof id==='string'&&x.byId.has(id),'UNKNOWN_POI_ID');for(const date of x.days){const index=state.sequences[date].findIndex(e=>e.poi_id===id);if(index>=0)return {date,index,entry:state.sequences[date][index]};}throw new EditError('TARGET_NOT_IN_ROUTE');};
  const protectedTarget=id=>editRequire(!x.required.includes(id),'REQUIRED_PLACE_PROTECTED');
  const excluded=new Set(Array.isArray(options.assistant_excluded_ids)?options.assistant_excluded_ids:[]);
- const pool=(state,category,anchor,preference,target)=>{editRequire(category==null||CATEGORIES.includes(category),'INVALID_CATEGORY');const placed=new Set(allIds(state));return x.pois.filter(p=>!placed.has(p.id)&&!excluded.has(p.id)&&suitable(p,x.group)&&(category?p.categories.includes(category):p.kind==='attraction'&&p.categories.some(c=>x.interests.includes(c)))&&x.days.some(d=>flags(p,d).available)&&(preference!=='cheaper'||target&&groupPrice(p,x.group)<groupPrice(target,x.group))).map(p=>({p,score:x.primary.filter(c=>p.categories.includes(c)).length*1000+x.secondary.filter(c=>p.categories.includes(c)).length*180+(p.rating||0)*5+Math.min(30,Math.log2(1+(p.review_count||0)))-groupPrice(p,x.group)*(preference==='cheaper'?2:.03)-(anchor?distance(anchor,p)*.04:0)})).sort((a,b)=>b.score-a.score||a.p.id.localeCompare(b.p.id)).slice(0,12);};
+ const pool=(state,category,anchor,preference,target)=>{editRequire(category==null||CATEGORIES.includes(category),'INVALID_CATEGORY');const placed=new Set(allIds(state));return x.pois.filter(p=>!placed.has(p.id)&&!excluded.has(p.id)&&suitable(p,x.group)&&(category?p.categories.includes(category):p.kind==='attraction'&&p.categories.some(c=>x.interests.includes(c)))&&x.days.some(d=>flags(p,d).available)&&(preference!=='cheaper'||target&&groupPrice(p,x.group)<groupPrice(target,x.group))).map(p=>({p,score:x.primary.filter(c=>p.categories.includes(c)).length*1000+x.secondary.filter(c=>p.categories.includes(c)).length*180+(p.rating||0)*5+Math.min(30,Math.log2(1+(p.review_count||0)))-groupPrice(p,x.group)*x.rate*(preference==='cheaper'?2:.03)-(anchor?distance(anchor,p)*.04:0)})).sort((a,b)=>b.score-a.score||a.p.id.localeCompare(b.p.id)).slice(0,12);};
  const cheap=state=>{let travel=0;for(const date of x.days){const seq=state.sequences[date];for(let i=1;i<seq.length;i++)travel+=distance(x.byId.get(seq[i-1].poi_id),x.byId.get(seq[i].poi_id));}return travel*.001-state.selection_score;};
  let states=[initial];
  for(const op of operations){const next=[];

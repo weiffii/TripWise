@@ -86,8 +86,7 @@ function eventDetails(row) {
   const durationEstimate = row.basis === 'geometric_estimate' || row.duration_basis === 'expert_estimate';
   const costEstimate = row.price_basis === 'expert_estimate' || row.transport_cost_basis === 'synthetic_fare_estimate';
   const action = row.type === 'travel' ? mode || 'Переход' : name || meal || kind[row.type] || 'Перерыв';
-  return {action, category: name ? meal || kind[row.type] : '', minutes, cost, durationEstimate, costEstimate,
-    currency: moscow ? '₽' : 'CNY'};
+  return {action, category: name ? meal || kind[row.type] : '', minutes, cost, durationEstimate, costEstimate};
 }
 
 function eventLabel(row) {
@@ -95,7 +94,7 @@ function eventLabel(row) {
   return [`${clock(row, 'start')}–${clock(row, 'end')}`, info.category, info.action,
     Number.isFinite(info.minutes) ? `${info.durationEstimate ? '≈' : ''}${info.minutes} мин` : '',
     row.extension_minutes > 0 ? '+' + row.extension_minutes + ' мин на посещение' : '',
-    info.cost == null ? '' : `${info.costEstimate ? '≈' : ''}${info.cost} ${info.currency}`]
+    info.cost == null ? '' : `${info.costEstimate ? '≈' : ''}${displayMoney(info.cost)}`]
     .filter(Boolean).join(' · ');
 }
 
@@ -214,9 +213,13 @@ function moscowTransitInstructions(steps) {
   return instructions.map(({label, from, to}) => ({text:[label, [...new Set([from,to].filter(Boolean))].join(' → ')].filter(Boolean).join(' · ')}));
 }
 
+function displayCurrency() {
+  return trip.money?.currency ?? (trip.city === 'moscow' ? 'RUB' : 'CNY');
+}
+
 function displayMoney(value) {
-  return new Intl.NumberFormat('ru-RU', {style:'currency', currency:trip.city === 'moscow' ? 'RUB' : 'CNY',
-    maximumFractionDigits:2}).format(value);
+  return new Intl.NumberFormat('ru-RU', {style:'currency', currency:displayCurrency(),
+    maximumFractionDigits:2}).format(value * (trip.money?.from_plan_rate ?? 1));
 }
 
 async function showPlaceDetails(index) {
@@ -279,7 +282,8 @@ async function showPlaceDetails(index) {
 const routeMap = window.TripWiseMap.create({
   container:element('street-map'), svg:element('route-map'), tiles:element('map-tiles'),
   background:element('map-background'), directTiles:true, focusStopWithArrival:true,
-  focusStopDetails:true, currency:() => trip.city === 'moscow' ? 'RUB' : 'CNY',
+  focusStopDetails:true, currency:displayCurrency,
+  convertFare:fare => fare * (trip.money?.from_plan_rate ?? 1),
   allowWheelZoom:event => mapDialog.open || event.ctrlKey || event.metaKey,
   onStopSelect:index => {
     for (const button of element('route-stops').querySelectorAll('button[data-stop-index]')) {
@@ -452,7 +456,7 @@ function renderScheduleRow(row, legIndex, stopIndex) {
   }
   const minutes = Number.isFinite(info.minutes) ? `${info.durationEstimate ? '≈' : ''}${info.minutes} мин` : '—';
   const cost = Number.isFinite(info.cost)
-    ? `${info.costEstimate ? '≈' : ''}${new Intl.NumberFormat('ru-RU').format(info.cost)} ${info.currency}`
+    ? `${info.costEstimate ? '≈' : ''}${displayMoney(info.cost)}`
     : '—';
   item.append(scheduleCell('Время', `${clock(row, 'start')}–${clock(row, 'end')}`, 'schedule-time'),
     action, scheduleCell('Длительность', minutes), scheduleCell('Стоимость', cost));
@@ -501,7 +505,7 @@ function renderDay() {
   if (!rows.length) appendText(stops,'В выбранный день не удалось запланировать посещения.');
   if (trip.city === 'moscow' && day?.cost_breakdown) {
     const b = day.cost_breakdown;
-    appendText(stops, `За день: посещения ≈${b.visits_rub} ₽ · питание ≈${b.meals_rub} ₽ · транспорт ≈${b.transport_rub} ₽ · всего ≈${b.total_rub} ₽`);
+    appendText(stops, `За день: посещения ≈${displayMoney(b.visits_rub)} · питание ≈${displayMoney(b.meals_rub)} · транспорт ≈${displayMoney(b.transport_rub)} · всего ≈${displayMoney(b.total_rub)}`);
   }
   for (const warning of day?.warnings || []) appendText(stops, warning);
   for (const gap of trip.plan.gap_diagnostics?.remaining || []) {
@@ -606,7 +610,6 @@ function renderTrip() {
   element('route-title').textContent = moscow ? 'Москва' : 'Шанхай';
   const budget = trip.plan.budget_summary;
   const total = moscow ? budget?.known_total : trip.plan.summary?.total_cost_cny;
-  const currency = moscow ? 'RUB' : 'CNY';
   element('route-meta').textContent = (isPreview ? 'Предварительный маршрут · ещё не сохранён' : 'Сохранённая поездка') + ' · ' + trip.plan.days.length + ' дн.';
   element('route-state').textContent=isPreview?'Маршрут пока виден только вам в этом сеансе. Сохраните поездку, чтобы открыть её позднее.':'Поездка сохранена. Для изменений сначала нажмите «Редактировать». ';
   element('save-trip').hidden=!isPreview;
@@ -616,11 +619,10 @@ function renderTrip() {
   element('comparison-link').hidden = true;
   element('comparison-status').textContent = '';
   if(isPreview)element('change-preferences').href='/trip/new?preview='+encodeURIComponent(previewId);
-  const rub = value => new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0}).format(value);
   element('route-cost').textContent = total == null ? 'Оценка недоступна' :
-    '≈ ' + new Intl.NumberFormat('ru-RU',{style:'currency',currency}).format(Number(total));
+    '≈ ' + displayMoney(Number(total));
   element('cost-note').textContent = moscow && budget?.estimated_total != null
-    ? `Бюджет: ${rub(budget.budget_amount)} · Посещения: ≈${rub(budget.visits_total)} · Питание: ≈${rub(budget.meals_total)} · Транспорт: ≈${rub(budget.transport_total)} · Остаток: ≈${rub(budget.remaining)}.`
+    ? `Бюджет: ${displayMoney(budget.budget_amount)} · Посещения: ≈${displayMoney(budget.visits_total)} · Питание: ≈${displayMoney(budget.meals_total)} · Транспорт: ≈${displayMoney(budget.transport_total)} · Остаток: ≈${displayMoney(budget.remaining)}.`
     : moscow ? 'Оценка неполная. Расходы без достоверной стоимости не равны нулю.'
     : 'Учебная оценка на всю поездку: посещения, питание и переходы.';
   const select = element('route-day');
@@ -793,7 +795,7 @@ chatForm.addEventListener('submit',async event => {
       appendText(preview, pin.day + ' · ' + pin.name + ' · закреплено в ' + pin.start_time);
     }
     if (trip.city === 'moscow' && result.diff?.before_cost !== result.diff?.after_cost) {
-      appendText(preview, 'Оценка затрат · ' + result.diff.before_cost + ' → ' + result.diff.after_cost + ' ₽');
+      appendText(preview, 'Оценка затрат · ' + displayMoney(result.diff.before_cost) + ' → ' + displayMoney(result.diff.after_cost));
     }
     if (result.diff?.transport) appendText(preview, 'Транспорт · ' + {walk:'пешком', transit:'общественный', taxi:'такси'}[result.diff.transport]);
     for (const change of result.diff?.optimization || []) {
@@ -864,7 +866,7 @@ element('route-comparison-form').addEventListener('submit', async event => {
     for (const [label,before,after] of [
       ['Пешком, мин',walking(base),walking(variant)],
       ['Пересадки',base.transfers,variant.transfers],
-      ['Расходы, ₽',base.cost_rub,variant.cost_rub],
+      ['Расходы',displayMoney(base.cost_rub),displayMoney(variant.cost_rub)],
       ['Посещения',base.visit_count,variant.visit_count],
     ]) appendText(metrics, label + ' · ' + before + ' → ' + after);
     status.textContent = improved === false ? 'Исходный маршрут → новый вариант. Выбранный показатель не улучшился.'

@@ -20,7 +20,7 @@ def patch_literal(html: str, name: str, value) -> str:
     begin = start + len(needle)
     old_value, end = json.JSONDecoder().raw_decode(html[begin:])
     if name == 'DATA':
-        if not isinstance(old_value,dict) or len(old_value.get('pois',[])) != 2000:
+        if not isinstance(old_value,dict) or not isinstance(old_value.get('pois'), list):
             raise ValueError('Unexpected Shanghai algorithm data structure')
         # Transport/algorithm data other than POIs remains as in user's current HTML.
         old_value['pois']=value['pois']
@@ -28,7 +28,7 @@ def patch_literal(html: str, name: str, value) -> str:
         old_value['synthetic_placement_notice']=value.get('synthetic_placement_notice',{})
         value=old_value
     elif name == 'POIS':
-        if not isinstance(old_value,list) or len(old_value)!=2000:
+        if not isinstance(old_value,list):
             raise ValueError('Unexpected Shanghai coverage data structure')
         value=[{'id':p['id'],'name':p['names'].get('ru') or p['name'],
                 'en':p['names'].get('en') or p['name'],
@@ -42,7 +42,6 @@ def patch_literal(html: str, name: str, value) -> str:
 
 def refresh(root:Path):
     data=json.loads((root/'data/demo/shanghai/pois.json').read_text(encoding='utf8'))
-    assert len(data['pois'])==2000
     for relative,name in [('artifacts/tripwise-shanghai.html','DATA'),
                           ('artifacts/tripwise-shanghai-coverage.html','POIS')]:
         target=root/relative

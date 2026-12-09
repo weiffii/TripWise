@@ -47,7 +47,9 @@ test('fictional bus path is labelled and never presented as real metro',()=>{
 test('active v4 planner carries real transit instructions into selected events',()=>{
  const api=require('../ai_ds/web_demo/shanghai-engine.js'),pois=JSON.parse(fs.readFileSync('data/demo/shanghai/pois.json','utf8').replace(/^\uFEFF/,''));
  pois.transport=data;const r=api.planTrip(pois,{primary_interests:['museums','viewpoints'],secondary_interests:['history'],pace:'balanced',days:2,start_date:'2026-11-19',day_start:'09:00',day_end:'19:00',budget_cny:3000,transport:'transit',group:{adult:1,child:0,senior:0,pet:0},required_ids:[]});
- const legs=r.days.flatMap(d=>d.events).filter(e=>e.type==='travel');assert(legs.length);assert(legs.every(e=>Array.isArray(e.instructions)&&e.instructions.length&&Array.isArray(e.geometry_segments)));
+ const legs=r.days.flatMap(d=>d.events).filter(e=>e.type==='travel');const transit=legs.filter(e=>e.mode==='transit');assert(transit.length);
+ assert(transit.every(e=>Array.isArray(e.instructions)&&e.instructions.length&&Array.isArray(e.geometry_segments)));
+ assert(legs.filter(e=>e.mode==='walk').every(e=>e.selection_reason==='short_local_walking_connector'));
  assert(legs.every(e=>e.planned_minutes===e.base_minutes+e.buffer_minutes));
  for(const day of r.days)for(let i=0;i<day.events.length;i++){const e=day.events[i];assert(e.end_min>=e.start_min);if(i)assert(e.start_min>=day.events[i-1].end_min);}
  assert(r.summary.total_cost_cny<=3000);

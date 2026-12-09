@@ -10,15 +10,17 @@ const net = require('node:net');
 const {spawn, spawnSync} = require('node:child_process');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '../..');
+const python = process.env.TRIPWISE_PYTHON ||
+  path.join(root, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tripwise-unified-browser-'));
 const database = path.join(work, 'qa.sqlite3');
-const artifacts = process.env.TRIPWISE_QA_ARTIFACTS || '/tmp/tripwise-unified-browser';
+const artifacts = process.env.TRIPWISE_QA_ARTIFACTS || path.join(work, 'artifacts');
 fs.mkdirSync(artifacts, {recursive:true});
 const freePort = () => new Promise((resolve,reject)=>{const server=net.createServer();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 let server, browser, log;
 function counts(){
- const result=spawnSync(path.join(root,'.venv/bin/python'),['-c',"import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); print(json.dumps({t:c.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ('saved_trips','planned_trips')})); c.close()",database],{encoding:'utf8'});
+ const result=spawnSync(python,['-c',"import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); print(json.dumps({t:c.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ('saved_trips','planned_trips')})); c.close()",database],{encoding:'utf8'});
  assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
 }
 async function json(response){const body=await response.json();assert.ok(response.ok(),`${response.status()} ${JSON.stringify(body).slice(0,700)}`);return body;}
@@ -27,9 +29,9 @@ async function main(){
  const port=await freePort();const base=`http://127.0.0.1:${port}`;
  const env={...process.env,TRIPWISE_DB_PATH:database,NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost'};
  delete env.OPENROUTER_API_KEY;
- env.PATH='/Applications/ChatGPT.app/Contents/Resources/cua_node/bin:'+env.PATH;
+ if(process.platform==='darwin')env.PATH='/Applications/ChatGPT.app/Contents/Resources/cua_node/bin:'+env.PATH;
  log=fs.openSync(path.join(work,'server.log'),'w');
- server=spawn(path.join(root,'.venv/bin/python'),['-m','uvicorn','backend.main:app','--host','127.0.0.1','--port',String(port)],{cwd:root,env,stdio:['ignore',log,log]});
+ server=spawn(python,['-m','uvicorn','backend.main:app','--host','127.0.0.1','--port',String(port)],{cwd:root,env,stdio:['ignore',log,log],windowsHide:true});
  for(let i=0;i<150;i++){if(server.exitCode!==null)throw Error('QA server exited');try{if((await fetch(base+'/api/health')).ok)break;}catch{}if(i===149)throw Error('QA server start timeout');await sleep(100);}
  browser=await chromium.launch({headless:true,executablePath:process.env.TRIPWISE_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
  const context=await browser.newContext({viewport:{width:1440,height:1000}});

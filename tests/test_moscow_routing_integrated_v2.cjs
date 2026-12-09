@@ -130,3 +130,74 @@ test('unknown prices are never treated as zero-cost free tickets',()=>{
  const poi=point('unknown',55.75,37.62,'attraction',null);
  assert(Number.isNaN(engine.groupPrice(poi,{adult:1,child:0,senior:0,pet:0})));
 });
+
+test('equivalent ticket, meal and transport prices produce the same itinerary in another currency',()=>{
+ const rubles=fixture();
+ const options=opts({transport:'transit',transport_modes:['transit'],route_priority:'cost'});
+ const original=engine.planTrip(rubles,options);
+ assert(transitRows(original).some(leg=>leg.transport_cost_cny>0));
+ assert(visitRows(original).some(event=>event.type==='meal'));
+ const timeline=plan=>plan.days.map(day=>day.events.map(event=>[
+  event.type,event.poi_id,event.from_poi_id,event.to_poi_id,event.mode,event.start_min,event.end_min,
+ ]));
+ const converted=structuredClone(rubles);
+ converted.currency='CNY';
+ const factor=engine.FX_TO_CNY.RUB;
+ for(const poi of converted.pois)poi.price_cny*=factor;
+ for(const profile of Object.values(converted.leg_profiles)){
+  for(const edges of Object.values(profile)){
+   for(const leg of Object.values(edges))leg.transport_cost_cny*=factor;
+  }
+ }
+ const convertedOptions={...options,budget_cny:options.budget_cny*factor};
+ const plan=engine.planTrip(converted,convertedOptions);
+ assert.deepEqual(timeline(plan),timeline(original));
+ assert.deepEqual(plan.checks,original.checks);
+ assert(engine.validateEditedTrip(converted,convertedOptions,plan).valid);
+ assert(Math.abs(plan.summary.total_cost_cny-original.summary.total_cost_cny*factor)<.02);
+});
+
+test('estimated taxi fare is converted into the catalog currency before the budget check',()=>{
+ const [from,to]=fixture().pois;
+ const yuan=engine.transportLeg(from,to,'taxi',{adult:1,child:0,senior:0,pet:0},dates[0]);
+ const rate=engine.FX_TO_CNY.USD;
+ const dollars=engine.transportLeg(from,to,'taxi',{adult:1,child:0,senior:0,pet:0},dates[0],
+  null,null,null,yuan.transport_cost_cny/rate,null,rate);
+ assert.equal(dollars.transport_cost_cny*rate,yuan.transport_cost_cny);
+});
+
+test('budget refinement chooses a nearby relevant ticket within the limit',()=>{
+ const cheap=point('cheap',31.23,121.47,'attraction',10);
+ const paid=point('paid',31.23,121.4701,'attraction',95);
+ const overBudget=point('over',31.23,121.4702,'attraction',120);
+ const closed=point('closed',31.23,121.4703,'attraction',99);
+ cheap.rating=4.7;
+ paid.rating=4.5;
+ closed.opening={...closed.opening,open:'14:00'};
+ const options=opts({days:1,day_settings:{},day_start:'09:00',day_end:'10:00',
+  budget_cny:100,required_ids:[]});
+ const plan=engine.planTrip({pois:[cheap,paid,overBudget,closed]},options);
+ assert.deepEqual(plan.days[0].visit_ids,['paid']);
+ assert.equal(plan.summary.total_cost_cny,95);
+ assert.equal(plan.checks.budget,'passed');
+ assert.equal(plan.checks.opening_hours,'passed');
+ const fixed=engine.planTrip({pois:[cheap,paid]}, {...options,required_ids:['cheap']});
+ assert.deepEqual(fixed.days[0].visit_ids,['cheap']);
+ assert.equal(fixed.summary.total_cost_cny,10);
+ const economical=engine.planTrip({pois:[cheap,paid]}, {...options,route_priority:'cost'});
+ assert.equal(economical.summary.total_cost_cny,10);
+});
+
+test('same short-stop catalog gives different density for all three paces',()=>{
+ const pois=Array.from({length:12},(_,i)=>({...point('place'+i,31.23,121.47+i*.0001,'attraction',0),
+  duration_minutes:20}));
+ const options=opts({days:1,day_settings:{},day_start:'09:00',day_end:'12:00',budget_cny:0,required_ids:[]});
+ const counts=['relaxed','balanced','intensive'].map(pace=>{
+  const plan=engine.planTrip({pois},{...options,pace});
+  assert.equal(plan.checks.time,'passed');
+  assert.equal(plan.checks.budget,'passed');
+  assert(plan.days[0].visit_ids.length<=engine.PACES[pace].max);
+  return plan.days[0].visit_ids.length;
+ });
+ assert(counts[0]<counts[1]&&counts[1]<counts[2],String(counts));
+});

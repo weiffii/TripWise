@@ -164,10 +164,17 @@ def _planning_price(poi):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0 else float('inf')
 
 
+def moscow_budget(preferences, people):
+    from backend.shanghai import convert_route_money
+    total = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    currency = getattr(preferences, 'budget_currency', 'RUB')
+    return round(convert_route_money(total, currency, 'RUB'), 2)
+
+
 def daily_budget_per_person(preferences):
     group = preferences.group
     people = max(1, group.adult + group.child + group.senior)
-    total = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    total = moscow_budget(preferences, people)
     return total / people / preferences.days
 
 
@@ -440,18 +447,20 @@ def source_hours(raw, weekday):
 
 def moscow_inputs(preferences, retained=(), query='', prior_query='', transport_filters=None, *,
                   include_food=False, explicit_pois=None, pair_caches=None, timetable_only=False):
-    if preferences.budget_currency != 'RUB':
-        raise HTTPException(422, 'Для Москвы выберите бюджет в рублях.')
-    pois = (shortlist(preferences, retained, query, prior_query) if explicit_pois is None
-            else [indexes()[0][key] for key in dict.fromkeys([*preferences.required_ids, *explicit_pois])])
     anchors = []
     if include_food:
+        if not set(preferences.required_ids) <= indexes()[0].keys():
+            raise HTTPException(422, 'Место отсутствует в каталоге Москвы V7.')
         anchors = geographic_days(preferences)
         pois = geographic_shortlist(preferences, anchors)
+    elif explicit_pois is None:
+        pois = shortlist(preferences, retained, query, prior_query)
+    else:
+        pois = [indexes()[0][key] for key in dict.fromkeys([*preferences.required_ids, *explicit_pois])]
     selected = selected_moscow_modes(preferences)
     mode = MATRIX_MODES[selected[0]] if selected else MATRIX_MODES.get(preferences.transport, 'public_transit')
     people = preferences.group.adult + preferences.group.child + preferences.group.senior
-    amount = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    amount = moscow_budget(preferences, people)
     first = preferences.start_date
     profile = dict(schema_version='0.2', destination={'country_code': 'RU', 'city': 'Москва'},
                    date_start=first.isoformat(), date_end=(first + timedelta(days=preferences.days - 1)).isoformat(),

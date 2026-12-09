@@ -64,7 +64,9 @@ def preview_owned(preview_id, user_id, request):
 
 def public_route(route, user):
     from backend.guide import route_guide_briefs
-    return {**deepcopy(route), 'guide_briefs': route_guide_briefs(route['city'], route['plan']), 'owner_context': str(user['id'])}
+    from backend.shanghai import route_money
+    return {**deepcopy(route), 'money': route_money(route),
+            'guide_briefs': route_guide_briefs(route['city'], route['plan']), 'owner_context': str(user['id'])}
 
 
 def _put_preview(route, form, user, request, source=None):
@@ -129,7 +131,7 @@ def merge_form_windows(form, options):
 
 
 def engine_preferences(raw):
-    from backend.shanghai import ShanghaiPreferences, MoscowPreferences, catalog
+    from backend.shanghai import FX, ShanghaiPreferences, MoscowPreferences, catalog
     try:
         form = TripPreferences.model_validate(raw, context={'route_generation': True})
         form.budget_scope = 'trip_food_visits_and_transport'
@@ -139,9 +141,8 @@ def engine_preferences(raw):
     city = active.get((form.country_code, form.city))
     if city is None:
         raise HTTPException(422, 'Это направление в разработке. Сейчас доступны Москва и Шанхай.')
-    supported = {'RUB'} if city == 'moscow' else {'RUB', 'USD', 'EUR', 'CNY'}
-    if form.budget_currency not in supported:
-        raise HTTPException(422, 'Для Москвы выберите рубли; для Шанхая доступны рубли, доллары, евро и юани.')
+    if form.budget_currency not in FX:
+        raise HTTPException(422, 'Выберите одну из валют: RUB, USD, EUR, CNY.')
     first, last = form.first_walk_at, form.last_walk_end_at
     days = (last.date() - first.date()).days + 1
     if not 1 <= days <= MAX_TRIP_DAYS:

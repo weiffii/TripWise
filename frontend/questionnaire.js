@@ -60,7 +60,11 @@ function currentCity() {return catalog?.countries.find(country=>country.code===c
 function option(value,label,disabled=false) {const result=document.createElement('option');result.value=value;result.textContent=label;result.disabled=disabled;return result;}
 const availableCity = city => ['Москва','Шанхай'].includes(city.name);
 function orderedCountries() { return [...catalog.countries].sort((a,b)=>(['RU','CN'].includes(a.code)?['RU','CN'].indexOf(a.code):99)-(['RU','CN'].includes(b.code)?['RU','CN'].indexOf(b.code):99)); }
-function updateCurrencyChoices() { const moscow=cityInput.value==='Москва'; const allowed=moscow?['RUB']:['RUB','USD','EUR','CNY']; for(const item of form.elements.budget_currency.options)item.disabled=!allowed.includes(item.value); document.querySelector('#currency-note').textContent=moscow?'Для маршрутов Москвы бюджет указывается в рублях.':'Для Шанхая доступны CNY, RUB, USD и EUR. Пересчёт маршрутизатора — планировочная оценка, а не текущий банковский курс.'; }
+const supportedBudgetCurrencies=['RUB','USD','EUR','CNY'];
+function updateCurrencyChoices() {
+  for(const item of form.elements.budget_currency.options)item.disabled=!supportedBudgetCurrencies.includes(item.value);
+  document.querySelector('#currency-note').textContent='RUB, USD, EUR, CNY. Пересчёт по фиксированным планировочным курсам.';
+}
 function populateCities(desired) {
   const cities=catalog.countries.find(country=>country.code===countryInput.value)?.cities||[];
   cityInput.replaceChildren(option('','Выберите город'),...cities.map(city=>option(city.name,city.name+(availableCity(city)?'':' · В разработке'),!availableCity(city))));
@@ -290,7 +294,7 @@ function durationMinutes(start,end) {
   return minutes(end) - minutes(start);
 }
 function validate() {
-  const allowedCurrency=cityInput.value==='Москва'?['RUB']:['RUB','USD','EUR','CNY'];form.elements.budget_currency.setCustomValidity(allowedCurrency.includes(form.elements.budget_currency.value)?'':'Эта валюта пока не поддерживается для выбранного города. Выберите доступную валюту и укажите бюджет в ней. Сумма не пересчитывается автоматически.');
+  form.elements.budget_currency.setCustomValidity(supportedBudgetCurrencies.includes(form.elements.budget_currency.value)?'':'Эта валюта пока не поддерживается для выбранного города. Выберите доступную валюту и укажите бюджет в ней. Сумма не пересчитывается автоматически.');
   const total=travelerTotal();form.elements.adults.setCustomValidity(Number.isInteger(total)&&total>=1&&total<=100?'':'Укажите от 1 до 100 путешественников в сумме.');
   const days = tripDays();
   firstWalk.setCustomValidity('');
