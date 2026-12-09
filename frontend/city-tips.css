@@ -1,0 +1,284 @@
+.city-tips {
+  --tips-space: clamp(16px, 2.8vw, 36px);
+  --surface: #f3ebf8;
+  --tips-panel: #e4d6ef;
+  --tips-photo-overlay: rgb(228 214 239 / 62%);
+  --line: #cec8d5;
+  --ink: #27242d;
+  --muted: #5d5766;
+  --primary: #6b3e78;
+  --tips-app-button: rgb(226 209 242 / 78%);
+  --tips-app-button-hover: rgb(241 226 250 / 94%);
+  --tips-app-button-ink: #45255a;
+  color: var(--ink);
+  margin: 0 0 36px;
+}
+
+.city-tips-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px 24px;
+  padding: var(--tips-space);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--tips-panel);
+}
+
+.city-tips-header h2 {
+  grid-column: 1;
+  margin: 0;
+  font-size: clamp(1.9rem, 4vw, 3.35rem);
+  line-height: 1.05;
+}
+
+.city-tips-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.city-tips-jumps a,
+.city-tips-app-link,
+.city-tips-app-toggle,
+.city-tips-filter {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink);
+  background: var(--surface);
+  text-decoration: none;
+  font-size: .83rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.city-tips-jumps a:hover,
+.city-tips-app-link:hover,
+.city-tips-app-toggle:hover,
+.city-tips-filter:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.city-tips-section {
+  margin-top: 30px;
+}
+
+.city-tips-title {
+  margin: 0 0 14px;
+  font-size: clamp(1.65rem, 3.3vw, 2.25rem);
+  scroll-margin-top: 12px;
+}
+
+.city-tips :is(h2, h3, h4) { color: var(--primary); }
+.city-tips :is(.city-tips-header h2, .city-tips-title) {
+  font-family: inherit;
+  font-weight: 500;
+  letter-spacing: -.015em;
+  line-height: 1.2;
+}
+
+.city-tips-grid {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.city-tips-app-section {
+  --tips-city-image: url('/assets/feed/moscow.jpg');
+  padding: var(--tips-space);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: linear-gradient(155deg, var(--tips-panel) 10%, var(--tips-photo-overlay)), var(--tips-city-image) center 52% / cover;
+}
+.city-tips[data-city="shanghai"] .city-tips-app-section { --tips-city-image: url('/assets/feed/shanghai.jpg'); }
+.city-tips-apps {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+}
+.city-tips-advice { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+.city-tips-card {
+  min-width: 0;
+  padding: clamp(14px, 2vw, 22px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.city-tips-card h4 { margin: 0; font-size: 1.06rem; }
+.city-tips-card p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.city-tips-app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 10px 12px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: 0 4px 16px #21132a14;
+  text-align: center;
+}
+
+.city-tips-app-heading { display: grid; justify-items: center; gap: 8px; }
+.city-tips-app-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  object-fit: contain;
+  filter: grayscale(1) sepia(.48) saturate(1.5) hue-rotate(228deg);
+}
+
+:root[data-theme="dark"] .city-tips-app-icon {
+  filter: grayscale(1) sepia(.48) saturate(1.5) hue-rotate(228deg) brightness(1.05);
+}
+
+.city-tips-tag {
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--tips-panel);
+  font-size: .76rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.city-tips-app .city-tips-tag { margin-top: 10px; }
+.city-tips-tip {
+  --tip-hue: 275;
+  border-inline-start: 4px solid hsl(var(--tip-hue) 40% 59%);
+}
+.city-tips-tip[data-category="Финансы"] { --tip-hue: 33; }
+.city-tips-tip[data-category="Транспорт"] { --tip-hue: 218; }
+.city-tips-tip[data-category="Зарядка телефона"] { --tip-hue: 165; }
+.city-tips-tip[data-category="Еда"] { --tip-hue: 354; }
+.city-tips-tip[data-category="Достопримечательности"] { --tip-hue: 245; }
+.city-tips-tip[data-category="Безопасность"] { --tip-hue: 49; }
+.city-tips-tip[data-category="Местные особенности"] { --tip-hue: 310; }
+.city-tips-tip .city-tips-tag {
+  margin-bottom: 10px;
+  border-color: transparent;
+  background: hsl(var(--tip-hue) 55% 86%);
+  color: hsl(var(--tip-hue) 45% 23%);
+}
+
+.city-tips-filters, .city-tips-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.city-tips-links { justify-content: center; gap: 6px; margin-top: 10px; }
+.city-tips-app-link { min-width: 39px; min-height: 36px; justify-content: center; padding: 6px 12px; border-radius: 10px; font-size: .78rem; }
+.city-tips-store-icon { display: block; position: relative; width: 15px; height: 15px; }
+.city-tips-store-icon.is-apple {
+  background: currentColor;
+  mask: url('/assets/city-apps/apple.svg') center / contain no-repeat;
+}
+.city-tips-store-icon.is-play::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  background: currentColor;
+  clip-path: polygon(8% 0, 100% 50%, 8% 100%);
+}
+.city-tips-store-icon.is-download::before { content: "↓"; font-size: 1.05rem; line-height: 15px; }
+
+.city-tips-app-details {
+  width: 100%;
+  margin-top: 4px;
+  text-align: center;
+}
+
+.city-tips-app-toggle {
+  justify-content: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  font-size: .78rem;
+  cursor: pointer;
+  list-style: none;
+}
+.city-tips-app .city-tips-app-link {
+  background: var(--tips-app-button);
+  border-color: #9380a8;
+  color: var(--tips-app-button-ink);
+}
+.city-tips-app .city-tips-app-link:hover {
+  background: var(--tips-app-button-hover);
+  border-color: #9380a8;
+}
+.city-tips-app-toggle:hover { text-decoration: underline; text-underline-offset: .15em; }
+.city-tips-app-toggle::-webkit-details-marker { display: none; }
+.city-tips-app-toggle::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.city-tips-app-details[open] .city-tips-app-toggle::after { transform: translateY(2px) rotate(225deg); }
+.city-tips-app-details p { text-align: left; }
+
+.city-tips-filter[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--surface);
+}
+
+.city-tips-count { margin: 12px 0; color: var(--muted); font-size: .84rem; }
+.city-tips-source {
+  display: inline-block;
+  margin-top: 12px;
+  color: var(--primary);
+  font-size: .84rem;
+  text-underline-offset: .15em;
+}
+
+:root:not([data-theme="dark"]) .city-tips :is(.city-tips-filter, .city-tips-jumps a) {
+  border-color: var(--control-border);
+}
+
+:root[data-theme="dark"] .city-tips {
+  --surface: #35343b;
+  --tips-panel: var(--surface);
+  --tips-photo-overlay: rgb(29 27 34 / 58%);
+  --line: #605e68;
+  --ink: #eeeaf1;
+  --muted: #d4d0d9;
+  --primary: #dfbdf7;
+}
+
+:root[data-theme="dark"] .city-tips-tip { border-inline-start-color: hsl(var(--tip-hue) 53% 69%); }
+
+:root[data-theme="dark"] .city-tips :is(h4, .city-tips-tag, .city-tips-filter, .city-tips-jumps a) {
+  font-weight: 500;
+}
+
+:root[data-theme="dark"] .city-tips-card p { line-height: 1.7; }
+
+@media (max-width: 860px) {
+  .city-tips-apps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .city-tips-advice { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 535px) {
+  .city-tips-header { grid-template-columns: 1fr; }
+  .city-tips-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .city-tips-filters { gap: 6px; }
+}

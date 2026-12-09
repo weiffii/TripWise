@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ваш маршрут — TripWise</title>
+  <script src="/theme.js?v=dark-default"></script>
+  <link rel="stylesheet" href="/styles.css?v=lilac-details">
+  <script src="/destination-visuals.js?v=20261122-editor1" defer></script>
+  <script src="/route-map.js?v=20261123-stop-details" defer></script>
+  <script src="/guide-stories.js?v=2" defer></script>
+  <script src="/place-gallery.js?v=2" defer></script>
+  <link rel="stylesheet" href="/discover.css?v=gallery2">
+  <script src="/route-guide.js?v=19" defer></script>
+  <script src="/travelbook.js?v=2" defer></script>
+  <link rel="stylesheet" href="/trip-navigation.css?v=1">
+  <script src="/trip-navigation.js?v=1" defer></script>
+  <link rel="stylesheet" href="/city-tips.css?v=12">
+  <script src="/city-tips-data.js?v=1" defer></script>
+  <script src="/city-tips.js?v=6" defer></script>
+  <script src="/trip-result.js?v=20261202-city-tips" defer></script>
+<link rel="stylesheet" href="/discover.css"><script src="/discover.js" defer></script></head>
+<body class="questionnaire-page">
+  <header class="header"><a class="brand" href="/" aria-label="TripWise — главная">TripWise<span class="brand-dot">.</span></a>
+    <div class="header-actions"><a class="outline-button" href="/trips?view=profile">Мой профиль</a><button class="theme-toggle" data-theme-toggle type="button">Тема</button></div>
+  </header>
+  <main class="questionnaire-main">
+    <section class="page-hero questionnaire-hero route-result-hero"><div class="hero-content"><p class="eyebrow">ВАША ПОЕЗДКА</p><h1 class="trips-heading" id="route-title">Ваш маршрут</h1><p id="route-meta" class="form-intro" role="status">Загружаем поездку…</p></div></section>
+    <div id="trip-result-tabs" class="trip-result-tabs" role="tablist" aria-label="Ваша поездка" hidden>
+      <button id="trip-tab-route" type="button" role="tab" aria-selected="true" aria-controls="trip-panel-route">Маршрут</button>
+      <button id="trip-tab-guide" type="button" role="tab" aria-selected="false" aria-controls="trip-panel-guide" tabindex="-1">Гид</button>
+      <button id="trip-tab-tips" type="button" role="tab" aria-selected="false" aria-controls="trip-panel-tips" tabindex="-1">Полезные советы</button>
+    </div>
+    <div id="trip-panel-route" role="tabpanel" aria-labelledby="trip-tab-route">
+    <div class="preview-actions result-actions" aria-label="Действия с поездкой"><button type="button" id="edit-trip" class="route-edit-button" data-route-editor aria-haspopup="dialog" disabled>Редактировать маршрут</button><button type="button" id="save-trip" class="submit-button" hidden>Сохранить поездку</button><a id="change-preferences" class="back-link" href="/trip/new" hidden>Изменить анкету</a><a class="back-link" href="/trips">Мои поездки</a></div><p id="route-state" class="preview-note" role="status">Загружаем состояние поездки…</p><button type="button" class="outline-button" id="discover-publish" hidden></button><p id="discover-publish-status" role="status"></p><p id="route-action-status" class="field-hint" role="status" aria-live="polite"></p>
+    <details id="route-comparison" class="preview-note" hidden>
+      <summary>Сравнить варианты маршрута</summary>
+      <form id="route-comparison-form" class="preview-actions">
+        <label for="comparison-priority">Приоритет варианта</label>
+        <select id="comparison-priority">
+          <option value="walking">Меньше пешком</option>
+          <option value="transfers">Меньше пересадок</option>
+          <option value="cost">Дешевле</option>
+          <option value="balanced">Сбалансированный</option>
+        </select>
+        <button type="submit" class="outline-button">Построить вариант по анкете</button>
+      </form>
+      <p id="comparison-status" role="status"></p>
+      <ul id="comparison-metrics"></ul>
+      <a id="comparison-link" class="back-link" href="/trip/result" hidden>Открыть вариант</a>
+    </details>
+    <div class="result-layout">
+      <div>
+        <section class="form-section"><h2>Планируемые затраты</h2><strong id="route-cost">—</strong><p id="cost-note" class="field-hint"></p></section>
+        <section class="form-section"><h2>Расписание по дням</h2><div id="route-tabs" role="group" aria-label="День поездки"></div><select id="route-day" hidden aria-label="День поездки"></select>
+          <p id="schedule-note" class="field-hint"></p>
+          <div class="schedule-columns" aria-hidden="true"><span>Время</span><span>Действие</span><span>Длительность</span><span>Стоимость</span></div>
+          <ol id="route-stops" aria-label="План дня"></ol><p id="route-warnings" class="field-hint"></p>
+          <section hidden><h3>Рекомендованные места</h3><ul id="route-suggestions"></ul></section>
+        </section>
+      </div>
+      <aside id="route-map-sidebar" aria-labelledby="route-map-title">
+        <section id="route-map-panel" class="form-section">
+          <div class="route-map-heading">
+            <h2 id="route-map-title">Карта дня</h2>
+            <button id="expand-route-map" type="button" class="outline-button" aria-haspopup="dialog" aria-controls="route-map-dialog" disabled>⛶ На весь экран</button>
+            <form id="close-route-map" method="dialog" hidden><button type="submit" class="outline-button" autofocus>Закрыть карту</button></form>
+          </div>
+          <div id="street-map" aria-label="Карта маршрута">
+            <svg id="map-background" aria-hidden="true"></svg><div id="map-tiles" aria-hidden="true"></div>
+            <svg id="route-map" aria-label="Точки и линии маршрута"></svg>
+            <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>
+          </div>
+          <div class="route-map-legend" aria-label="Обозначения на карте">
+            <span><i style="background:#FACC15"></i> Питание</span>
+            <span><i style="background:#7C3AED"></i> Место</span>
+            <span><i style="background:#111827"></i> Обязательное (обводка)</span>
+            <span><i style="background:#16A34A"></i> Пешком</span>
+            <span><i style="background:#2563EB"></i> ОТ</span>
+            <span><i style="background:#F97316"></i> Такси</span>
+            <span><i style="background:#15803d"></i> Выбранное место</span>
+            <span>Пунктир — приблизительный путь</span>
+          </div>
+          <p id="map-status" class="field-hint"></p>
+          <p id="geometry-status" class="field-hint" role="status" hidden></p>
+          <p id="road-status" class="field-hint" role="status"></p>
+          <section id="route-place-details" aria-live="polite" hidden></section>
+          <div id="route-directions" aria-live="polite"></div>
+        </section>
+      </aside>
+    </div>
+    <dialog id="route-map-dialog" aria-label="Карта маршрута на весь экран"></dialog>
+    <dialog id="trip-navigation" aria-labelledby="navigation-title">
+      <header class="navigation-header"><div><span class="section-number">НАВИГАЦИЯ TRIPWISE</span><h2 id="navigation-title">В путь</h2></div><form method="dialog"><button class="outline-button" aria-label="Закрыть навигацию">Закрыть</button></form></header>
+      <div class="navigation-layout">
+        <section class="navigation-settings" aria-label="Настройки навигации">
+          <p>Куда: <strong id="navigation-destination"></strong></p>
+          <form id="navigation-form">
+            <label for="navigation-origin">Откуда</label>
+            <input id="navigation-origin" list="navigation-places" placeholder="Название места или широта, долгота" required autocomplete="off">
+            <datalist id="navigation-places"></datalist>
+            <div class="navigation-actions"><button id="navigation-locate" class="outline-button" type="button">Моя геопозиция</button><button id="navigation-pick" class="outline-button" type="button" aria-pressed="false">Точка на карте</button></div>
+            <label for="navigation-mode">Способ передвижения</label>
+            <select id="navigation-mode"><option value="walking">Пешком</option><option value="car">На автомобиле</option></select>
+            <button class="submit-button" id="navigation-build">Построить маршрут</button>
+          </form>
+          <p id="navigation-status" role="status"></p>
+          <section id="navigation-steps" hidden><h3 id="navigation-summary"></h3><ol id="navigation-instructions"></ol></section>
+        </section>
+        <div id="navigation-map" aria-label="Карта пути к следующему месту">
+          <svg class="navigation-background" aria-hidden="true"></svg><div class="navigation-tiles" aria-hidden="true"></div>
+          <svg class="navigation-lines" aria-label="Начало, цель и линия пути"></svg>
+          <a class="map-credit" href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer" target="_blank">© OpenStreetMap</a>
+        </div>
+      </div>
+    </dialog>
+    <section id="route-edit-footer" class="route-edit-footer" aria-label="Редактирование поездки" hidden>
+      <div><h2>Хотите изменить план?</h2><p>Попросите помощника скорректировать маршрут.</p></div>
+      <button id="edit-trip-bottom" type="button" class="route-edit-button" data-route-editor aria-haspopup="dialog" disabled>Редактировать маршрут</button>
+    </section>
+    <section id="route-pdf-footer" class="route-edit-footer travelbook-download" aria-labelledby="travelbook-title" hidden>
+      <div><span class="section-number">ПЛАН ПОД РУКОЙ</span><h2 id="travelbook-title">Ваш TravelBook</h2><p>Обложка, расходы и расписание каждого дня в одном PDF.</p></div>
+      <button id="download-travelbook" class="route-edit-button" type="button" disabled>Скачать TravelBook ↓</button>
+      <p id="travelbook-status" role="status"></p>
+    </section>
+    </div>
+    <section id="trip-panel-guide" class="trip-guide" role="tabpanel" aria-labelledby="trip-tab-guide" hidden>
+      <p id="guide-notice" role="status"></p>
+      <p id="guide-voice-hint" class="field-hint" hidden>В этом браузере озвучивание недоступно. Все тексты можно прочитать.</p>
+      <div id="guide-list-view">
+        <header class="guide-intro"><h2>Истории по маршруту</h2><p>Выберите день и место, чтобы прочитать или послушать рассказ.</p></header>
+        <div id="guide-days" class="guide-days" role="group" aria-label="Дни аудиогида"></div>
+        <p id="guide-availability" class="field-hint" role="status"></p>
+        <button id="guide-retry-list" type="button" class="outline-button" hidden>Проверить ещё раз</button>
+        <ol id="guide-places" class="guide-places" aria-label="Места аудиогида в порядке посещения"></ol>
+        <p id="guide-empty" class="field-hint" hidden></p>
+      </div>
+      <article id="guide-detail" hidden>
+        <button id="guide-back-list" type="button" class="outline-button">← К списку мест</button>
+        <div class="guide-detail-cover">
+          <img id="guide-detail-art" alt="" decoding="async" referrerpolicy="no-referrer">
+          <div><p id="guide-detail-kicker" class="eyebrow"></p><h2 id="guide-detail-title" tabindex="-1"></h2></div>
+        </div>
+        <div id="guide-gallery"></div>
+        <p id="guide-image-credit" class="guide-credit" hidden></p>
+        <p id="guide-detail-status" class="field-hint" role="status"></p>
+        <p id="guide-catalog-label" class="field-hint" hidden>Краткий гид по данным каталога</p>
+        <div class="guide-controls">
+          <button id="guide-retry-detail" type="button" class="outline-button" hidden>Попробовать ещё раз</button>
+          <button id="guide-research" type="button" class="outline-button" hidden>Найти подробную историю</button>
+          <button id="guide-show-map" class="outline-button" type="button" hidden>Показать на карте</button>
+        </div>
+        <section id="guide-listen" class="guide-listen" aria-labelledby="guide-listen-title" hidden>
+          <div><h3 id="guide-listen-title">Послушать рассказ</h3><p class="field-hint">Озвучивание продолжится, если открыть карту.</p></div>
+          <div id="guide-player-slot"></div>
+        </section>
+        <section id="guide-reading" class="guide-reading" hidden>
+          <h3 id="guide-history-title">Историческая справка</h3><p id="guide-history" style="white-space:pre-line"></p>
+        </section>
+        <section id="guide-facts" class="guide-reading" hidden>
+          <h3>Интересные факты</h3><div id="guide-fact-list"></div>
+        </section>
+        <section id="guide-sources" class="guide-reading" hidden>
+          <h3>Источники и лицензии</h3><ul id="guide-source-list" class="guide-source-list"></ul>
+        </section>
+      </article>
+    </section>
+    <section id="trip-panel-tips" class="city-tips" role="tabpanel" aria-labelledby="trip-tab-tips" hidden>
+      <p id="city-tips-empty" class="form-section">Советы для этого направления пока недоступны.</p>
+      <div id="city-tips-content" hidden>
+        <header class="city-tips-header">
+          <h2 id="city-tips-city"></h2>
+          <div class="city-tips-jumps" aria-label="Разделы полезных советов">
+            <a href="#city-tips-app-title">Приложения ↓</a>
+            <a href="#city-tips-advice-title">Советы ↓</a>
+          </div>
+        </header>
+        <section class="city-tips-section city-tips-app-section" aria-labelledby="city-tips-app-title">
+          <h3 id="city-tips-app-title" class="city-tips-title">Полезные приложения</h3>
+          <ul id="city-tips-apps" class="city-tips-grid city-tips-apps"></ul>
+        </section>
+        <section class="city-tips-section" aria-labelledby="city-tips-advice-title">
+          <h3 id="city-tips-advice-title" class="city-tips-title">Советы путешественникам</h3>
+          <div id="city-tips-filters" class="city-tips-filters" role="group" aria-label="Категории советов"></div>
+          <p id="city-tips-count" class="city-tips-count" role="status"></p>
+          <ul id="city-tips-advice" class="city-tips-grid city-tips-advice"></ul>
+        </section>
+      </div>
+    </section>
+    <aside id="guide-player" class="guide-player" aria-label="Плеер аудиогида" hidden>
+      <div class="guide-player-track"><span class="section-number">АУДИОГИД</span><strong id="guide-now"></strong></div>
+      <div class="guide-controls">
+        <button id="guide-previous" type="button" class="outline-button" aria-label="Назад, предыдущее место">Назад</button>
+        <button id="guide-play" type="button" class="route-edit-button">Слушать</button>
+        <button id="guide-next" type="button" class="outline-button" aria-label="Далее, следующее место">Далее</button>
+        <label class="guide-player-speed"><span>Скорость</span><select id="guide-speed" aria-label="Скорость озвучивания"><option value="0.75">0,75×</option><option value="1" selected>1×</option><option value="1.25">1,25×</option><option value="1.5">1,5×</option><option value="2">2×</option></select></label>
+        <button id="guide-dismiss-player" type="button" class="outline-button" aria-label="Закрыть плеер">×</button>
+      </div>
+      <p id="guide-audio-status" role="status"></p>
+    </aside>
+    <dialog id="route-editor" class="route-chat" aria-labelledby="route-editor-title">
+      <div class="route-editor-content">
+        <header class="route-editor-header">
+          <div><span class="section-number">ПОМОЩНИК TRIPWISE</span><h2 id="route-editor-title">Редактировать маршрут</h2></div>
+          <form method="dialog"><button class="route-editor-close" aria-label="Закрыть чат" autofocus>×</button></form>
+        </header>
+        <p class="route-editor-tip">Что изменить? Например, «Добавь больше времени на прогулку». После применения правок сохраните поездку.</p>
+        <div id="chat-log" role="log"></div>
+        <form id="edit-route"><label for="chat-text">Ваше пожелание</label><textarea id="chat-text" required maxlength="3000" rows="3" placeholder="Например: начнём прогулку в 11:00"></textarea><button class="submit-button" disabled>Отправить</button></form>
+        <p id="chat-status" role="status"></p>
+        <div id="chat-preview" hidden><h3>Предлагаемый маршрут</h3><ol id="preview-stops"></ol>
+          <button type="button" class="submit-button" id="confirm-edit">Применить изменения</button>
+          <button type="button" class="theme-toggle" id="reject-edit">Оставить прежний</button>
+        </div>
+      </div>
+    </dialog>
+    <section id="use-published-section" class="route-edit-footer" hidden>
+      <div><h2>Хотите повторить эту поездку?</h2><p>Сохраните свою копию и измените её под себя.</p></div>
+      <button id="use-published" type="button" class="route-edit-button">Сохранить в мои поездки</button>
+      <p id="use-published-status" role="status"></p>
+    </section>
+    <dialog id="guide-pro-dialog" class="guide-pro-dialog" aria-labelledby="guide-pro-title" aria-describedby="guide-pro-demo">
+      <div class="guide-pro-hero" aria-hidden="true"></div>
+      <button id="guide-pro-close" class="outline-button guide-pro-close" type="button" aria-label="Закрыть окно подписки" autofocus>×</button>
+      <div class="guide-pro-body">
+        <p class="guide-pro-kicker">Тариф</p>
+        <h2 id="guide-pro-title">TripWise Pro</h2>
+        <p id="guide-pro-demo" class="guide-pro-badge" aria-label="Демонстрационный тариф, без оплаты">₽₽₽</p>
+        <ul class="guide-pro-benefits">
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21V5m0 15c-3-3-6-4-10-3V4c4-1 7 0 10 2 3-2 6-3 10-2v13c-4-1-7 0-10 3z"/></svg><div><strong>Гид</strong><span>Аудиорассказы и исторические справки о достопримечательностях</span></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0z M12 7a3 3 0 1 0 0 6 3 3 0 1 0 0-6z"/></svg><div><strong>Новые маршруты без ограничений</strong></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16zM14 6l4 4"/></svg><div><strong>Запросы на редактирование маршрутов без ограничений</strong></div></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 18l3 3 4-1 3 1 4-1 4 1 2-3M4 17l-2-4h20l-2 4M6 13V8h12v5M9 8V4h6v4"/></svg><div><strong>Круизные маршруты</strong></div><small>В разработке</small></li>
+          <li><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3z M3 16l5-5 4 4 3-3 6 6 M16 7h.01"/></svg><div><strong>Поиск мест по фото</strong></div><small>В разработке</small></li>
+        </ul>
+        <button id="guide-pro-connect" type="button">Оформить подписку <span aria-hidden="true">→</span></button>
+      </div>
+    </dialog>
+  </main>
+</body>
+</html>
