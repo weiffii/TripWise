@@ -143,8 +143,16 @@ class RoutePreviewTests(LiveServerTests):
         self.assertEqual(self.request(path + '/preview', {'version': 1}, headers={'X-TripWise-Draft-Owner': context}, client=other)[0], 404)
         self.assertEqual(self.request(path, {'version': 1}, method='DELETE', headers={'X-TripWise-Draft-Owner': context}, client=other)[0], 404)
 
+    def test_moscow_preview_accepts_usd(self):
+        data = form()
+        data['budget_currency'] = 'USD'
+        status, preview, _ = self.preview(data)
+        self.assertEqual(status, 201)
+        self.assertEqual(preview['money']['currency'], 'USD')
+        self.assertAlmostEqual(preview['money']['from_plan_rate'], .087 / 7.10)
+
     def test_adapter_rejects_inactive_currency_long_dates_and_unknown_ids(self):
-        for key, value in [('city', 'Париж'), ('budget_currency', 'USD'),
+        for key, value in [('city', 'Париж'), ('budget_currency', 'GBP'),
                            ('last_walk_end_at', '2026-12-10T18:00:00'), ('required_poi_ids', ['local:moscow:red-square'])]:
             data = form()
             data[key] = value
@@ -196,10 +204,10 @@ class PreviewExpiryTests(unittest.TestCase):
             with patch('backend.route_previews.database', side_effect=AssertionError('SQL before Save')):
                 append_preview_conversation(key, user['id'], req, 1,
                                             {'text': 'Добавить музей', 'request_id': 'test-message'}, 'Предлагаю изменения')
-                apply_preview_change(key, user, req, 1, {'days': [{'visits': ['synthetic-test-place']}]}, {'pace': 'relaxed'})
+                apply_preview_change(key, user, req, 1, {'days': [{'visits': [{'poi_id': 'synthetic-test-place'}]}]}, {'pace': 'relaxed'})
                 changed = preview_owned(key, user['id'], req)
             self.assertEqual(changed['version'], 2)
-            self.assertEqual(changed['plan']['days'][0]['visits'], ['synthetic-test-place'])
+            self.assertEqual(changed['plan']['days'][0]['visits'], [{'poi_id': 'synthetic-test-place'}])
             self.assertEqual(len(changed['options']['conversation']), 2)
             self.assertEqual(changed['form_preferences']['city'], 'Москва')
         finally:

@@ -58,7 +58,7 @@ test('selecting a stop focuses it and selecting a leg shows fare and clears plac
 test('successive stations on one line are grouped and transfers remain visible', () => {
   const context = vm.createContext({});
   vm.runInContext(resultSource.slice(resultSource.indexOf('function moscowTransitInstructions('),
-    resultSource.indexOf('function displayMoney(')), context);
+    resultSource.indexOf('function displayCurrency(')), context);
   const step = (kind,line,from,to)=>({kind,line,from_stop_location:{name:from},to_stop_location:{name:to}});
   const instructions = context.moscowTransitInstructions([
     step('rail_estimate','metro:1','A','B'), step('rail_estimate','metro:1','B','C'),
@@ -79,7 +79,7 @@ test('place card shows group ticket rates and ignores a previous selection respo
     trip:{city:'shanghai',preferences:{group:{adult:2,child:1}},plan:{days:[{date:'2026-11-24'}]}},
     request:url=>new Promise(resolve=>pending.push({url,resolve})),
   });
-  vm.runInContext(resultSource.slice(resultSource.indexOf('function displayMoney('),
+  vm.runInContext(resultSource.slice(resultSource.indexOf('function displayCurrency('),
     resultSource.indexOf('const routeMap = ')), context);
   const first = context.showPlaceDetails(0), second = context.showPlaceDetails(1);
   assert.match(pending[1].url,/b\?visit_date=2026-11-24$/);

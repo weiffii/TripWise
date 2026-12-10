@@ -61,7 +61,7 @@
    }
    if(['taxi','transit'].includes(leg.mode)&&settings.currency){
     const fare=leg.transport_cost_rub??leg.transport_cost_cny;
-    const formatted=Number.isFinite(fare)?new Intl.NumberFormat('ru-RU',{style:'currency',currency:settings.currency()}).format(fare):null;
+    const formatted=Number.isFinite(fare)?new Intl.NumberFormat('ru-RU',{style:'currency',currency:settings.currency()}).format(settings.convertFare?.(fare)??fare):null;
     html+='<p>Стоимость для группы'+(formatted?' · '+(leg.transport_cost_basis==='synthetic_fare_estimate'||settings.currency()==='CNY'?'≈ ':'')+esc(formatted):' неизвестна')+'</p>';
    }
    if(leg.instructions?.length)html+='<ol>'+leg.instructions.map(s=>'<li>'+esc(transitText(s))+'</li>').join('')+'</ol>';

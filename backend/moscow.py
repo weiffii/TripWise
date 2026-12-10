@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from ai_ds.day_windows import DAY_WINDOW_FIELDS, MAX_TRIP_DAYS, minutes, valid_clock
 
 from ai_ds.moscow_catalog import load_moscow_v7
-from ai_ds.moscow_road import PILOT_RAIL_CONFIG, coordinates, rail_inputs, travel_matrix
+from ai_ds.moscow_road import PILOT_RAIL_CONFIG, coordinates, hydrate_road_geometry, rail_inputs, travel_matrix
 from ai_ds.moscow_transit import _distance
 from ai_ds.moscow_engine_adapter import MATRIX_MODES, MODES, fixed_sequence, plan_city, stretch_saved_visits
 from ai_ds.moscow_gap_repair import MoscowGapIndex, describe_edited_gaps, repair_gaps, refresh_gap_report
@@ -38,12 +38,13 @@ def selected_moscow_modes(preferences):
     return None
 
 
-def chosen_moscow_matrix(pois, mode, selected, filters=None, *, legacy=False, pair_caches=None):
+def chosen_moscow_matrix(pois, mode, selected, filters=None, *, legacy=False, pair_caches=None,
+                         planning_only=False):
     filters = filters or {}
     def cached(label, **kwargs):
         if pair_caches is not None:
             kwargs['pair_cache'] = pair_caches.setdefault(label, {})
-        return travel_matrix(pois, MATRIX_MODES[label], **kwargs)
+        return travel_matrix(pois, MATRIX_MODES[label], planning_only=planning_only, **kwargs)
     if not selected:
         return cached(MODES[mode], **filters)
     # A short walking connection remains eligible in transit-only or taxi-only
@@ -163,10 +164,17 @@ def _planning_price(poi):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0 else float('inf')
 
 
+def moscow_budget(preferences, people):
+    from backend.shanghai import convert_route_money
+    total = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    currency = getattr(preferences, 'budget_currency', 'RUB')
+    return round(convert_route_money(total, currency, 'RUB'), 2)
+
+
 def daily_budget_per_person(preferences):
     group = preferences.group
     people = max(1, group.adult + group.child + group.senior)
-    total = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    total = moscow_budget(preferences, people)
     return total / people / preferences.days
 
 
@@ -439,18 +447,20 @@ def source_hours(raw, weekday):
 
 def moscow_inputs(preferences, retained=(), query='', prior_query='', transport_filters=None, *,
                   include_food=False, explicit_pois=None, pair_caches=None, timetable_only=False):
-    if preferences.budget_currency != 'RUB':
-        raise HTTPException(422, 'Для Москвы выберите бюджет в рублях.')
-    pois = (shortlist(preferences, retained, query, prior_query) if explicit_pois is None
-            else [indexes()[0][key] for key in dict.fromkeys([*preferences.required_ids, *explicit_pois])])
     anchors = []
     if include_food:
+        if not set(preferences.required_ids) <= indexes()[0].keys():
+            raise HTTPException(422, 'Место отсутствует в каталоге Москвы V7.')
         anchors = geographic_days(preferences)
         pois = geographic_shortlist(preferences, anchors)
+    elif explicit_pois is None:
+        pois = shortlist(preferences, retained, query, prior_query)
+    else:
+        pois = [indexes()[0][key] for key in dict.fromkeys([*preferences.required_ids, *explicit_pois])]
     selected = selected_moscow_modes(preferences)
     mode = MATRIX_MODES[selected[0]] if selected else MATRIX_MODES.get(preferences.transport, 'public_transit')
     people = preferences.group.adult + preferences.group.child + preferences.group.senior
-    amount = preferences.budget_amount * (people if preferences.budget_basis == 'per_person' else 1)
+    amount = moscow_budget(preferences, people)
     first = preferences.start_date
     profile = dict(schema_version='0.2', destination={'country_code': 'RU', 'city': 'Москва'},
                    date_start=first.isoformat(), date_end=(first + timedelta(days=preferences.days - 1)).isoformat(),
@@ -503,6 +513,7 @@ def moscow_inputs(preferences, retained=(), query='', prior_query='', transport_
     filters = transport_filters or {}
     matrix = None if timetable_only else chosen_moscow_matrix(
         pois, mode, selected, filters, pair_caches=pair_caches,
+        planning_only=pair_caches is not None,
         legacy=preferences.transport_modes is None and bool(retained))
     if selected:
         context['moscow_transport_modes'] = selected
@@ -541,7 +552,8 @@ def plan_moscow(preferences):
         profile, places, _, matrix, context = moscow_inputs(preferences, explicit_pois=ids, pair_caches=pair_caches)
         return {'preferences': profile, 'pois': places, 'travel_times': matrix, 'routing_context': context}
 
-    plan = repair_gaps(plan, inputs[0], inputs[4], gap_index(), make_repair_state)
+    with bridge_batch():
+        plan = repair_gaps(plan, inputs[0], inputs[4], gap_index(), make_repair_state)
     if any(gap['kind'] == 'internal' and gap['minutes'] > 60
            for gap in plan['gap_diagnostics']['remaining']):
         ids = [row['poi_id'] for day in plan['days'] for row in day['visits']]
@@ -552,6 +564,7 @@ def plan_moscow(preferences):
         except AssistantError as error:
             if error.code not in {'ROUTER_RUNTIME_UNAVAILABLE', 'ROUTER_UNAVAILABLE'}:
                 raise
+    hydrate_road_geometry(plan, indexes()[0])
     options = {'start_date': preferences.start_date.isoformat(), 'transport': preferences.transport}
     if preferences.transport_modes:
         options['transport_modes'] = preferences.transport_modes

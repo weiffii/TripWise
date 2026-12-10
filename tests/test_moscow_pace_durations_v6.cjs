@@ -55,9 +55,37 @@ test('recomputing route via agent day-pace edit scales durations consistently',(
  assert(visitMinutes(result.plan,'mall')>visitMinutes(initial,'mall'));
  assert(visitMinutes(result.plan,'mall')<=180);
 });
+test('three nearby monuments fit in one morning, with 15 to 20 minutes at each',()=>{
+ const scenario=data();
+ scenario.pois=scenario.pois.map((p,index)=>({...p,categories:['history'],visit_type:'monument',duration_minutes:index===0?15:20}));
+ for(const pace of ['relaxed','balanced','intensive']){
+  const plan=engine.planTrip(scenario,{...options(pace),day_end:'10:00',primary_interests:['history']});
+  assert.deepEqual(plan.unplaced_required_ids,[]);
+  assert.equal(plan.checks.time,'passed');
+  for(const place of scenario.pois) assert(visitMinutes(plan,place.id)>=15 && visitMinutes(plan,place.id)<=20,pace);
+ }
+});
 test('Shanghai records without Moscow visit metadata retain their original behavior',()=>{
  const original={duration_minutes:60};
  assert.equal(engine.duration(original,'relaxed'),70);
  assert.equal(engine.duration(original,'balanced'),60);
  assert.equal(engine.duration(original,'intensive'),55);
+});
+test('nearby mandatory monuments stay on one day when a longer trip can fit them together',()=>{
+ const scenario=data();
+ scenario.pois=scenario.pois.map(p=>({...p,categories:['history'],visit_type:'monument',duration_minutes:15}));
+ const plan=engine.planTrip(scenario,{...options('balanced'),days:3,day_end:'10:00',primary_interests:['history']});
+ assert.deepEqual(plan.unplaced_required_ids,[]);
+ assert.deepEqual(plan.days.filter(day=>day.visit_ids.length).map(day=>day.visit_ids.length),[3]);
+});
+
+test('nearby monuments remain on separate days when opening dates conflict',()=>{
+ const scenario=data();
+ const dates=['2026-11-21','2026-11-22','2026-11-23'];
+ scenario.pois=scenario.pois.map((p,index)=>({...p,categories:['history'],visit_type:'monument',duration_minutes:15,
+  opening:{...p.opening,by_date:Object.fromEntries(dates.filter((_,i)=>i!==index).map(date=>[date,{closed:true}]))}}));
+ const plan=engine.planTrip(scenario,{...options('balanced'),days:3,day_end:'10:00',primary_interests:['history']});
+ assert.deepEqual(plan.unplaced_required_ids,[]);
+ assert.deepEqual(plan.days.map(day=>day.visit_ids.length),[1,1,1]);
+ assert.equal(plan.checks.opening_hours,'passed');
 });

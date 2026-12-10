@@ -439,7 +439,7 @@ class ShanghaiRouteAssistant(RouteAssistant):
                                **({'visit_number': visit_number} if event['type'] == 'visit' else {}),
                                'type': event['type'], 'meal_kind': event.get('meal_kind', ''),
                                'start_time': time_text(event['start_min']), 'end_time': time_text(event['end_min'])})
-            settings = state['route']['native_options'].get('day_settings', {}).get(day['date'], {})
+            settings = (state['route']['native_options'].get('day_settings') or {}).get(day['date'], {})
             days.append({'date': day['date'], 'day_number': len(days) + 1, 'pace': settings.get('pace', state['preferences']['pace']),
                          'day_start': settings.get('day_start', state['route']['native_options'].get('day_start', '09:00')),
                          'day_end': settings.get('day_end', state['route']['native_options'].get('day_end', '19:00')),
@@ -490,7 +490,8 @@ class ShanghaiRouteAssistant(RouteAssistant):
     @staticmethod
     def _settings(state, day):
         options = state['routing_context'].get('computed_options', state['route']['native_options'])
-        return {'settings': options.get('day_settings', {}).get(day, {}), 'meals': options.get('meal_times', {}).get(day, {})}
+        return {'settings': (options.get('day_settings') or {}).get(day, {}),
+                'meals': (options.get('meal_times') or {}).get(day, {})}
 
 
 def diff_plan(before, after, by_id):

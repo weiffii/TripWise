@@ -1,7 +1,7 @@
 // Только оформление: данные аккаунта и анкеты здесь не хранятся.
 (() => {
   const key = 'tripwise-theme';
-  const system = window.matchMedia('(prefers-color-scheme: dark)');
+  const defaultTheme = 'dark';
   let preferred = null;
   try { preferred = localStorage.getItem(key); } catch { /* Хранилище может быть запрещено. */ }
   if (!['light', 'dark'].includes(preferred)) preferred = null;
@@ -14,7 +14,7 @@
       button.innerHTML = `<span aria-hidden="true">${dark ? '☀' : '☾'}</span><span class="theme-label">${dark ? 'Светлая' : 'Тёмная'}</span>`;
     });
   }
-  apply(preferred || (system.matches ? 'dark' : 'light'));
+  apply(preferred || defaultTheme);
   document.addEventListener('DOMContentLoaded', () => {
     apply(document.documentElement.dataset.theme);
     document.querySelectorAll('[data-theme-toggle]').forEach(button => button.addEventListener('click', () => {
@@ -23,10 +23,9 @@
       apply(preferred);
     }));
   });
-  system.addEventListener('change', event => { if (!preferred) apply(event.matches ? 'dark' : 'light'); });
   window.addEventListener('storage', event => {
     if (event.key !== key) return;
     preferred = ['light', 'dark'].includes(event.newValue) ? event.newValue : null;
-    apply(preferred || (system.matches ? 'dark' : 'light'));
+    apply(preferred || defaultTheme);
   });
 })();

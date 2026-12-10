@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import datetime
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -41,6 +42,11 @@ def timestamp(value):
 def valid_url(value):
     if not isinstance(value, str):
         return False
+    return _valid_url_string(value)
+
+
+@lru_cache(maxsize=256)
+def _valid_url_string(value):
     try:
         parsed = urlparse(value)
         return parsed.scheme in ('http', 'https') and bool(parsed.netloc)

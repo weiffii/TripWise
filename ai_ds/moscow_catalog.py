@@ -12,7 +12,7 @@ from ai_ds.data import valid_url, validate_poi
 CATALOG = Path(__file__).resolve().parents[1] / 'data/demo/moscow/v7'
 
 
-MODEL_VERSION = 'moscow-planning-estimates-v3'
+MODEL_VERSION = 'moscow-planning-estimates-v4'
 
 
 def _food_type(row):
@@ -97,6 +97,16 @@ def _visit_type(row, category):
         major = bool(re.search(r'\b(?:третьяковск\w*|эрмитаж|государственный\s+исторический\s+музей|'
                                r'пушкинский\s+музей|музей[-\s]?заповедник)\b', name))
         return 'large_museum' if major else 'museum'
+    if category in {'history', 'nature', 'unusual'} and (
+        tags.get('historic') == 'monument' or tags.get('artwork_type') in {'statue', 'bust'}
+        or tags.get('memorial') in {'plaque', 'pavement_plaque', 'statue', 'bust', 'stele', 'stone', 'obelisk',
+                                    'sculpture', 'relief', 'cross'}
+        or (source == 'memorial' and (row.get('source_ids') or {}).get('osm_type') == 'node'
+            and 'комплекс' not in name)
+        or source == 'monument' or bool(re.match(
+            r'^(?:памятник(?!\s+(?:архитектуры|истории|культуры))|монумент|бюст|стела|памятный знак)\b', name))
+    ):
+        return 'monument'
     if category == 'shopping' or 'shopping' in categories:
         if mall_tags or mall_name or known_malls:
             area = row.get('source_geometry_area_ha')
@@ -144,6 +154,7 @@ def planning_fields(row):
         'large_shopping_mall': (195, 7),  # 3h15-3h45, adjusted by pace below
         'market': (75, 6),
         'shop': (35, 6),
+        'monument': (15, 2),
         'historic_site': (45, 7),
         'park': (70, 9),
         'entertainment': (80, 9),
@@ -170,6 +181,8 @@ def planning_fields(row):
     if visit_type in ('shopping_mall', 'large_shopping_mall'):
         # Synthetic opening window; do not imply that real mall hours were checked.
         start, end = 10, 22
+    if visit_type == 'monument':
+        start, end = 8, 22
     if food_kind == 'coffee_shop' or food_kind == 'bakery':
         start, end = 8, 20
     elif food_kind in ('bar', 'pub', 'nightclub'):
