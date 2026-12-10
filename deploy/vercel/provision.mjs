@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const graphs = process.argv[2] && resolve(process.argv[2]);
 const name = process.env.TRIPWISE_SANDBOX_NAME || 'tripwise-hobby';
 const remote = '/vercel/sandbox/tripwise';
+const demoTimeout = 10 * 60 * 1000;
+const setupTimeout = 35 * 60 * 1000;
 
 if (!graphs) throw new Error('Укажите путь к каталогу готовых графов OSRM.');
 const graphFiles = [];
@@ -26,7 +28,7 @@ const sandbox = await Sandbox.getOrCreate({
   region: 'iad1',
   resources: { vcpus: 1 },
   ports: [8765],
-  timeout: 10 * 60 * 1000,
+  timeout: demoTimeout,
   persistent: true,
   snapshotExpiration: 0,
   keepLastSnapshots: { count: 1, deleteEvicted: true },
@@ -61,15 +63,18 @@ async function upload(from, to, command, args) {
 }
 
 try {
+  await sandbox.update({ timeout: setupTimeout });
   await run('mkdir', ['-p', `${remote}/state`, `${remote}/source`, `${remote}/graphs`]);
   await run('chmod', ['700', `${remote}/state`]);
   await run('bash', ['-c', 'command -v dockerd >/dev/null || (apt-get update && apt-get install -y --no-install-recommends docker.io)'], {
     sudo: true, stdout: process.stdout, stderr: process.stderr,
   });
+  console.log('Загружаю исходники TripWise.');
   await upload(root, `${remote}/source`, 'git', ['archive', '--format=tar.gz', 'HEAD',
     'requirements.txt', 'backend', 'ai_ds', 'config', 'data', 'frontend',
     'deploy/vercel/Dockerfile', 'deploy/vercel/gateway.py', 'deploy/vercel/serve.sh',
   ]);
+  console.log('Загружаю пешеходный и автомобильный графы Москвы.');
   await upload(graphs, `${remote}/graphs`, 'tar', ['-czf', '-', ...graphFiles]);
   await sandbox.writeFiles([{
     path: `${remote}/start-sandbox.sh`,
@@ -79,6 +84,10 @@ try {
     stdout: process.stdout, stderr: process.stderr,
   });
 } finally {
-  await sandbox.stop();
+  try {
+    await sandbox.update({ timeout: demoTimeout });
+  } finally {
+    await sandbox.stop();
+  }
 }
 console.log('TripWise подготовлен, сессия остановлена для сохранения снимка.');
